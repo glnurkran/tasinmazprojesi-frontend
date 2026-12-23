@@ -664,3 +664,43 @@
     }
   }
 }
+
+/* SRS revizyonu */
+.user-search {
+  width: 220px;
+}
+
+.hint-inline {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: normal;
+  text-transform: none;
+}
+
+.password-checklist-card {
+  margin-top: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  .pw-rule {
+    font-size: 12px;
+    color: #64748b;
+    display: flex;
+    gap: 8px;
+
+    &.ok {
+      color: #16a34a;
+      font-weight: 600;
+    }
+  }
+
+  .pw-icon {
+    width: 14px;
+    text-align: center;
+  }
+}

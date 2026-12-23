@@ -23,9 +23,9 @@
             <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/>
           </svg>
         </span>
-        <span>Mülkler</span>
+        <span>Taşınmazlar</span>
       </a>
-      <a *ngIf="!authService.isAdmin()" routerLink="/analiz" routerLinkActive="active" class="nav-item">
+      <a routerLink="/analiz" routerLinkActive="active" class="nav-item">
         <span class="nav-icon">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
             <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>
@@ -87,10 +87,10 @@
 
     <div class="page-content">
       <div class="info-panel">
-        <p>Sistem genelinde gerçekleştirilen kullanıcı girişleri, taşınmaz ekleme, güncelleme ve silme gibi işlemleri bu ekrandan filtreleyerek takip edebilirsiniz.</p>
+        <p>Sistemdeki tüm kullanıcı işlemleri (giriş/çıkış, taşınmaz ve kullanıcı işlemleri, dışa aktarma, yetkisiz erişim denemeleri) burada listelenir. Loglarda şifre gibi hassas veriler tutulmaz.</p>
       </div>
 
-      <!-- Filter Controls Panel -->
+      <!-- Filtreler (SRS 3.2.5: kullanıcı, durum, işlem tipi, açıklama, tarih/saat, IP) -->
       <section class="card filter-card">
         <div class="card-header">
           <div class="header-left">
@@ -99,62 +99,66 @@
                 <path d="M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z"/>
               </svg>
             </span>
-            <h3>Arama ve Filtreleme Seçenekleri</h3>
+            <h3>Arama ve Filtreleme</h3>
           </div>
         </div>
-        <div class="card-body">
+        <form class="card-body" [formGroup]="filterForm" (ngSubmit)="applyFilters()">
           <div class="filter-grid">
-            <!-- User Filter -->
             <div class="filter-group">
-              <label for="userFilter">İşlem Yapan Kullanıcı</label>
-              <select id="userFilter" [(ngModel)]="selectedUserId">
-                <option [ngValue]="null">Tüm Kullanıcılar</option>
-                <option *ngFor="let u of users" [value]="u.id">{{ u.email }} ({{ u.kullaniciAdi }})</option>
+              <label for="userFilter">Kullanıcı</label>
+              <select id="userFilter" class="form-select form-select-sm" formControlName="userId">
+                <option [ngValue]="null">Tüm kullanıcılar</option>
+                <option *ngFor="let u of users" [ngValue]="u.id">#{{ u.id }} — {{ u.email }}</option>
               </select>
             </div>
 
-            <!-- Operation / Log Type Filter -->
             <div class="filter-group">
-              <label for="opFilter">İşlem Türü</label>
-              <select id="opFilter" [(ngModel)]="selectedIslem">
-                <option value="">Hepsi (Tüm İşlemler)</option>
-                <option value="Başarılı Giriş">Başarılı Giriş</option>
-                <option value="Başarısız Giriş Denemesi">Başarısız Giriş</option>
-                <option value="Çıkış">Çıkış (Logout)</option>
-                <option value="Taşınmaz Ekleme">Taşınmaz Ekleme</option>
-                <option value="Taşınmaz Güncelleme">Taşınmaz Güncelleme</option>
-                <option value="Taşınmaz Silme">Taşınmaz Silme</option>
-                <option value="Toplu Taşınmaz Silme">Toplu Taşınmaz Silme</option>
-                <option value="Taşınmaz Fotoğrafı Yükleme">Taşınmaz Fotoğrafı Yükleme</option>
-                <option value="Taşınmaz Fotoğrafı Silme">Taşınmaz Fotoğrafı Silme</option>
-                <option value="Excel'den Taşınmaz Aktarma">Excel'den Taşınmaz Aktarma</option>
-                <option value="Taşınmaz Excel Dışa Aktarma">Taşınmaz Excel Dışa Aktarma</option>
-                <option value="Taşınmaz PDF Dışa Aktarma">Taşınmaz PDF Dışa Aktarma</option>
-                <option value="Kullanıcı Ekleme">Kullanıcı Ekleme</option>
-                <option value="Kullanıcı Güncelleme">Kullanıcı Güncelleme</option>
-                <option value="Kullanıcı Silme">Kullanıcı Silme</option>
-                <option value="Log Dışa Aktarma">Log Dışa Aktarma</option>
-                <option value="Mekansal Analiz">Alan Analizi Yapma</option>
-                <option value="Yetkisiz API Erişimi">Yetkisiz API Erişim Denemesi</option>
-                <option value="Sistem Hatası">Beklenmeyen Sistem Hataları</option>
+              <label for="statusFilter">Durum</label>
+              <select id="statusFilter" class="form-select form-select-sm" formControlName="status">
+                <option value="">Tümü</option>
+                <option value="SUCCESS">Başarılı (SUCCESS)</option>
+                <option value="WARNING">Uyarı (WARNING)</option>
+                <option value="FAILED">Hata (FAILED)</option>
               </select>
             </div>
 
-            <!-- Single Date Filter -->
             <div class="filter-group">
-              <label for="singleDate">İşlem Tarihi</label>
-              <input type="date" id="singleDate" [(ngModel)]="singleDate">
+              <label for="opFilter">İşlem Tipi</label>
+              <select id="opFilter" class="form-select form-select-sm" formControlName="actionType">
+                <option value="">Tümü</option>
+                <option *ngFor="let t of actionTypes" [value]="t">{{ t }}</option>
+              </select>
+            </div>
+
+            <div class="filter-group">
+              <label for="descFilter">Açıklama</label>
+              <input id="descFilter" class="form-control form-control-sm" formControlName="description" placeholder="Açıklamada ara">
+            </div>
+
+            <div class="filter-group">
+              <label for="ipFilter">IP Adresi</label>
+              <input id="ipFilter" class="form-control form-control-sm" formControlName="userIp" placeholder="Örn: 192.168">
+            </div>
+
+            <div class="filter-group">
+              <label for="startFilter">Başlangıç (tarih/saat)</label>
+              <input id="startFilter" type="datetime-local" class="form-control form-control-sm" formControlName="baslangic">
+            </div>
+
+            <div class="filter-group">
+              <label for="endFilter">Bitiş (tarih/saat)</label>
+              <input id="endFilter" type="datetime-local" class="form-control form-control-sm" formControlName="bitis">
             </div>
           </div>
 
           <div class="filter-actions">
-            <button class="btn-reset" (click)="resetFilters()">Filtreleri Temizle</button>
-            <button class="btn-filter" (click)="applyFilters()">Logları Sorgula</button>
+            <button type="button" class="btn-reset" (click)="resetFilters()">Filtreyi Temizle</button>
+            <button type="submit" class="btn-filter">Filtreyi Uygula</button>
           </div>
-        </div>
+        </form>
       </section>
 
-      <!-- Logs Data Table Card -->
+      <!-- Log Listesi -->
       <section class="card table-card">
         <div class="card-header">
           <div class="header-left">
@@ -163,78 +167,95 @@
                 <path d="M4 14h6v-2H4v2zm0-4h6V8H4v2zm0 8h6v-2H4v2zm10-4h6v-2h-6v2zm0-4h6V8h-6v2zm0 8h6v-2h-6v2zM2 4v16c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2zm18 16H4V4h16v16z"/>
               </svg>
             </span>
-            <h3>Sistem Günlükleri Listesi</h3>
+            <h3>Sistem Logları</h3>
           </div>
           <div class="header-right-actions">
-            <!-- Excel / PDF Export Buttons -->
             <div class="export-actions-group">
-              <button class="export-btn excel" (click)="downloadExcel()" [disabled]="isExportingExcel || isLoading" title="Excel Olarak İndir">
-                <svg *ngIf="!isExportingExcel" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                  <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-2.83 14L14 12.83 11.83 17H9.24l3.52-5-3.52-5h2.59L14 11.17 16.17 7h2.59l-3.52 5 3.52 5h-2.59z" />
-                </svg>
+              <button class="export-btn excel" (click)="download('excel')" [disabled]="isExportingExcel || isLoading" title="Filtrelenmiş logları Excel olarak indir">
                 <span *ngIf="isExportingExcel" class="btn-spinner"></span>
-                <span>{{ isExportingExcel ? 'Yükleniyor...' : 'Logları Excel İndir' }}</span>
+                <span>Excel'e Aktar</span>
               </button>
-
-              <button class="export-btn pdf" (click)="downloadPdf()" [disabled]="isExportingPdf || isLoading" title="PDF Olarak İndir">
-                <svg *ngIf="!isExportingPdf" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                  <path d="M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8.5 7.5c0 .83-.67 1.5-1.5 1.5H9v2H7.5V7H10c.83 0 1.5.67 1.5 1.5v1zm5 2c0 .83-.67 1.5-1.5 1.5h-2.5V7H15c.83 0 1.5.67 1.5 1.5v3zm4.5-3H19v1h1.5V11H19v2h-1.5V7h3v1.5zm-8 1.5h-1v-2h1v2zm5 2h-1v-3h1v3zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6z" />
-                </svg>
+              <button class="export-btn pdf" (click)="download('pdf')" [disabled]="isExportingPdf || isLoading" title="Filtrelenmiş logları PDF olarak indir">
                 <span *ngIf="isExportingPdf" class="btn-spinner"></span>
-                <span>{{ isExportingPdf ? 'Yükleniyor...' : 'Logları PDF İndir' }}</span>
+                <span>PDF'e Aktar</span>
               </button>
             </div>
           </div>
         </div>
 
-        <!-- Table View -->
         <div class="table-responsive">
-          <table class="data-table">
+          <table class="table table-hover table-sm align-middle data-table mb-0">
             <thead>
               <tr>
-                <th>#</th>
-                <th>İşlem Açıklaması</th>
-                <th>Kullanıcı Adı</th>
-                <th>E-Posta</th>
+                <th>Id</th>
+                <th>Tarih</th>
+                <th>Kullanıcı Id</th>
+                <th>Kullanıcı</th>
                 <th>IP Adresi</th>
-                <th>İşlem Tarihi</th>
+                <th>İşlem Tipi</th>
+                <th>Açıklama</th>
+                <th>Durum</th>
               </tr>
             </thead>
             <tbody>
-              <tr *ngFor="let log of logs; let idx = index">
-                <td>{{ idx + 1 }}</td>
-                <td class="bold-slate">
-                  <!-- Log tipine göre rozet/renk ata -->
-                  <span class="log-badge" 
-                    [class.success]="log.islem.includes('başarılı') || log.islem.includes('eklendi') || log.islem.includes('oluşturuldu')"
-                    [class.warning]="log.islem.includes('güncellendi')"
-                    [class.error]="log.islem.includes('başarısız') || log.islem.includes('silindi')">
-                    {{ log.islem }}
-                  </span>
+              <tr *ngFor="let log of logs">
+                <td class="text-muted">{{ log.id }}</td>
+                <td class="text-nowrap">{{ log.tarih | date:'dd.MM.yyyy HH:mm:ss' }}</td>
+                <td>{{ log.userId ?? '-' }}</td>
+                <td>
+                  <div>{{ log.kullaniciAdi }}</div>
+                  <small class="text-muted">{{ log.userEmail || '-' }}</small>
                 </td>
-                <td>{{ log.kullaniciAdi }}</td>
-                <td class="text-muted">{{ log.userEmail || 'Sistem (Anonim)' }}</td>
                 <td class="text-muted">{{ log.userIp || '-' }}</td>
-                <td class="text-muted">{{ log.tarih | date:'dd.MM.yyyy HH:mm:ss' }}</td>
+                <td class="fw-semibold">{{ log.actionType || '-' }}</td>
+                <td class="desc-cell">{{ log.description || log.islem }}</td>
+                <td>
+                  <span class="log-badge"
+                    [class.success]="log.status === 'SUCCESS'"
+                    [class.warning]="log.status === 'WARNING'"
+                    [class.error]="log.status === 'FAILED'">{{ log.status || '-' }}</span>
+                </td>
               </tr>
               <tr *ngIf="logs.length === 0 && !isLoading">
-                <td colspan="6" class="no-data">Eşleşen sistem log kaydı bulunamadı.</td>
+                <td colspan="8" class="no-data">Filtre kriterlerine uyan log kaydı bulunamadı.</td>
               </tr>
               <tr *ngIf="isLoading">
-                <td colspan="6" class="loading-state">
+                <td colspan="8" class="loading-state">
                   <div class="spinner-loader"></div>
-                  <span>Sistem günlükleri yükleniyor...</span>
+                  <span>Sistem logları yükleniyor...</span>
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
 
+        <!-- Sayfalama (SRS 3.2.5 REQ-6) -->
         <div class="table-footer">
-          <span class="total-count">Toplam {{ logs.length }} log kaydı listelendi</span>
+          <span class="total-count">{{ totalCount }} kayıttan {{ rangeStart }}–{{ rangeEnd }} arası</span>
+          <div class="pagination-wrap">
+            <select class="form-select form-select-sm page-size-select" [value]="pageSize" (change)="changePageSize($any($event.target).value)" aria-label="Sayfa başına kayıt">
+              <option value="20">20 / sayfa</option>
+              <option value="50">50 / sayfa</option>
+              <option value="100">100 / sayfa</option>
+            </select>
+            <nav class="pagination" aria-label="Sayfalama">
+              <button class="pag-btn" [disabled]="page <= 1" (click)="goToPage(page - 1)">Önceki</button>
+              <button *ngFor="let p of pages" class="pag-btn" [class.active]="p === page" [disabled]="p === '…'" (click)="goToPage(p)">{{ p }}</button>
+              <button class="pag-btn" [disabled]="page >= totalPages" (click)="goToPage(page + 1)">Sonraki</button>
+            </nav>
+          </div>
         </div>
       </section>
-      
+
     </div>
   </main>
+</div>
+
+<!-- Bilgi penceresi -->
+<div class="modal-overlay" *ngIf="errorMessage" (click)="errorMessage = ''">
+  <div class="modal-card mini" (click)="$event.stopPropagation()">
+    <div class="modal-header"><h3>Hata</h3></div>
+    <div class="modal-body"><p class="dialog-message">{{ errorMessage }}</p></div>
+    <div class="modal-actions"><button type="button" class="save-btn" (click)="errorMessage = ''">Tamam</button></div>
+  </div>
 </div>

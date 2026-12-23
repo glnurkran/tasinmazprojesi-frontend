@@ -15,6 +15,8 @@ export class MapManagerService {
   vectorOpacity: number = 0.6; // default opacity
   baseLayerVisible: boolean = true;
   vectorLayerVisible: boolean = true;
+  baseOpacity: number = 1; // SRS 3.2.7 REQ-9: altlık harita saydamlığı
+  intersectionLayerVisible: boolean = true; // SRS 2.2 madde 11: kesişim katmanı
 
   constructor() {
     this.loadSettings();
@@ -29,6 +31,8 @@ export class MapManagerService {
         if (settings.vectorOpacity !== undefined) this.vectorOpacity = settings.vectorOpacity;
         if (settings.baseLayerVisible !== undefined) this.baseLayerVisible = settings.baseLayerVisible;
         if (settings.vectorLayerVisible !== undefined) this.vectorLayerVisible = settings.vectorLayerVisible;
+        if (settings.baseOpacity !== undefined) this.baseOpacity = settings.baseOpacity;
+        if (settings.intersectionLayerVisible !== undefined) this.intersectionLayerVisible = settings.intersectionLayerVisible;
       }
     } catch (e) {
       console.error('Failed to load map settings', e);
@@ -41,7 +45,9 @@ export class MapManagerService {
         baseLayerType: this.baseLayerType,
         vectorOpacity: this.vectorOpacity,
         baseLayerVisible: this.baseLayerVisible,
-        vectorLayerVisible: this.vectorLayerVisible
+        vectorLayerVisible: this.vectorLayerVisible,
+        baseOpacity: this.baseOpacity,
+        intersectionLayerVisible: this.intersectionLayerVisible
       };
       localStorage.setItem(this.STORAGE_KEY, JSON.stringify(settings));
     } catch (e) {
@@ -61,13 +67,8 @@ export class MapManagerService {
         url: `https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&key=${key}`,
         attributions: 'Map data &copy; Google'
       });
-    } else if (type === 'google') {
-      // Fallback if key is missing (renders public XYZ or OSM)
-      return new XYZ({
-        url: 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
-        attributions: 'Map data &copy; Google'
-      });
     }
+    // Google anahtarı tanımlı değilse OpenStreetMap kullanılır
     return new OSM();
   }
 
@@ -79,6 +80,7 @@ export class MapManagerService {
     if (baseLayer) {
       baseLayer.setSource(currentSource);
       baseLayer.setVisible(this.baseLayerVisible);
+      baseLayer.setOpacity(this.baseOpacity);
     }
 
     // Apply visibility & opacity

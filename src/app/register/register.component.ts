@@ -2,6 +2,8 @@ import { Component, OnInit } from '@angular/core';
 import { FormBuilder, FormGroup, Validators, AbstractControl, ValidationErrors } from '@angular/forms';
 import { Router } from '@angular/router';
 import { AuthService } from '../services/auth.service';
+import { PASSWORD_PATTERN, PASSWORD_RULES, passwordRuleOk } from '../shared/password-rules';
+import { getErrorMessage } from '../shared/http-utils';
 
 @Component({
   selector: 'app-register',
@@ -16,15 +18,7 @@ export class RegisterComponent implements OnInit {
   infoAlertMessage = '';
   isSuccess = false;
 
-  // Şifre gereksinimlerinin durum takibi
-  passwordRequirements = {
-    length: false,      // 8-64 karakter
-    lowercase: false,   // En az bir küçük harf
-    uppercase: false,   // En az bir büyük harf
-    digit: false,       // En az bir rakam
-    special: false,     // En az bir özel karakter
-    noSpace: false      // Boşluk olmamalı
-  };
+  readonly passwordRules = PASSWORD_RULES;
 
   openInfoAlert(title: string, message: string): void {
     this.infoAlertTitle = title;
@@ -46,9 +40,6 @@ export class RegisterComponent implements OnInit {
   ) {}
 
   ngOnInit(): void {
-    // Backend AuthService.cs içindeki SifreDeseni ile tam uyumlu regex
-    const PASSWORD_PATTERN = /^(?=.*[a-zçğıöşü])(?=.*[A-ZÇĞİÖŞÜ])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?])[^\s]{8,64}$/;
-
     this.registerForm = this.fb.group({
       fullName: ['', [Validators.required]],
       email: ['', [Validators.required, Validators.email]],
@@ -59,19 +50,10 @@ export class RegisterComponent implements OnInit {
       validators: this.passwordMatchValidator
     });
 
-    // Şifre değiştikçe gereksinimleri anlık olarak kontrol et
-    this.registerForm.get('password')?.valueChanges.subscribe(val => {
-      this.checkPasswordRequirements(val || '');
-    });
   }
 
-  checkPasswordRequirements(password: string): void {
-    this.passwordRequirements.length = password.length >= 8 && password.length <= 64;
-    this.passwordRequirements.lowercase = /[a-zçğıöşü]/.test(password);
-    this.passwordRequirements.uppercase = /[A-ZÇĞİÖŞÜ]/.test(password);
-    this.passwordRequirements.digit = /\d/.test(password);
-    this.passwordRequirements.special = /[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password);
-    this.passwordRequirements.noSpace = password.length > 0 && !/\s/.test(password);
+  ruleOk(rule: string): boolean {
+    return passwordRuleOk(rule, this.registerForm.get('password')?.value || '');
   }
 
   passwordMatchValidator(control: AbstractControl): ValidationErrors | null {
@@ -109,7 +91,7 @@ export class RegisterComponent implements OnInit {
         error: (err) => {
           console.error(err);
           this.isSuccess = false;
-          this.errorMessage = err.error || 'Kayıt sırasında bir hata oluştu.';
+          this.errorMessage = getErrorMessage(err, 'Kayıt sırasında bir hata oluştu.');
           this.openInfoAlert('Kayıt Hatası', this.errorMessage);
         }
       });

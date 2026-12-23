@@ -2,6 +2,7 @@ import { Component, OnInit } from '@angular/core';
 import { FormBuilder, FormGroup, Validators } from '@angular/forms';
 import { Router } from '@angular/router';
 import { AuthService } from '../services/auth.service';
+import { getErrorMessage } from '../shared/http-utils';
 
 @Component({
   selector: 'app-login',
@@ -59,12 +60,13 @@ export class LoginComponent implements OnInit {
       };
 
       this.authService.login(loginDto).subscribe({
-        next: (token) => {
+        next: () => {
+          // SRS 3.2.1 REQ-4/5: Admin tüm taşınmaz listesine, kullanıcı kendi listesine yönlendirilir (aynı ekran, rol bazlı içerik)
           this.router.navigate(['/dashboard']);
         },
         error: (err) => {
           console.error(err);
-          this.errorMessage = err.error || 'E-posta veya şifre hatalı.';
+          this.errorMessage = getErrorMessage(err, 'E-posta veya şifre hatalı.');
           this.openInfoAlert('Giriş Hatası', this.errorMessage);
         }
       });
