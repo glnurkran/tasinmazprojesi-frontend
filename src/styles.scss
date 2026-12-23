@@ -285,3 +285,70 @@ html, body {
     transform: translateY(0);
   }
 }
+
+/* ===== Ortak sayfalama (taşınmaz, log ve kullanıcı listeleri) ===== */
+.table-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.pagination-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+
+  .page-size-select {
+    width: auto;
+  }
+
+  .pagination {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+  }
+
+  .pag-btn {
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    height: 28px;
+    min-width: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      border-color: #94a3b8;
+      color: #0f172a;
+    }
+
+    &:disabled {
+      background-color: #f1f5f9;
+      color: #94a3b8;
+      cursor: not-allowed;
+    }
+
+    &.active,
+    &.active:disabled {
+      background-color: #1e88e5;
+      color: #ffffff;
+      border-color: #1e88e5;
+    }
+  }
+}
+
+.dialog-message {
+  white-space: pre-line;
+}
+
+.desc-cell {
+  max-width: 380px;
+  white-space: normal;
+  word-break: break-word;
+}

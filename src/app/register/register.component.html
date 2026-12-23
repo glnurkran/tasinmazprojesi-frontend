@@ -116,29 +116,9 @@
 
       <!-- Şifre Gereksinimleri Bilgi Kutusu -->
       <div class="password-requirements-box" *ngIf="registerForm.get('password')?.value">
-        <div class="requirement-item" [class.valid]="passwordRequirements.length">
-          <span class="req-icon">{{ passwordRequirements.length ? '✓' : '•' }}</span>
-          <span>En az 8, en fazla 64 karakter</span>
-        </div>
-        <div class="requirement-item" [class.valid]="passwordRequirements.lowercase">
-          <span class="req-icon">{{ passwordRequirements.lowercase ? '✓' : '•' }}</span>
-          <span>En az bir küçük harf (a-z, Türkçe harfler dahil)</span>
-        </div>
-        <div class="requirement-item" [class.valid]="passwordRequirements.uppercase">
-          <span class="req-icon">{{ passwordRequirements.uppercase ? '✓' : '•' }}</span>
-          <span>En az bir büyük harf (A-Z, Türkçe harfler dahil)</span>
-        </div>
-        <div class="requirement-item" [class.valid]="passwordRequirements.digit">
-          <span class="req-icon">{{ passwordRequirements.digit ? '✓' : '•' }}</span>
-          <span>En az bir rakam (0-9)</span>
-        </div>
-        <div class="requirement-item" [class.valid]="passwordRequirements.special">
-          <span class="req-icon">{{ passwordRequirements.special ? '✓' : '•' }}</span>
-          <span>En az bir özel karakter (!@#$%^&*...)</span>
-        </div>
-        <div class="requirement-item" [class.valid]="passwordRequirements.noSpace">
-          <span class="req-icon">{{ passwordRequirements.noSpace ? '✓' : '•' }}</span>
-          <span>Boşluk içermemeli</span>
+        <div class="requirement-item" *ngFor="let r of passwordRules" [class.valid]="ruleOk(r.key)">
+          <span class="req-icon">{{ ruleOk(r.key) ? '✓' : '•' }}</span>
+          <span>{{ r.label }}</span>
         </div>
       </div>
 

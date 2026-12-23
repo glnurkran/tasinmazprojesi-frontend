@@ -1,10 +1,12 @@
 import { Component, OnInit } from '@angular/core';
+import { FormBuilder, FormGroup } from '@angular/forms';
 import { Router } from '@angular/router';
 import { LogService } from '../services/log.service';
 import { UserService } from '../services/user.service';
 import { AuthService } from '../services/auth.service';
-import { LogDto } from '../models/log.model';
+import { LogDto, LogFilter } from '../models/log.model';
 import { UserDto } from '../models/user.model';
+import { downloadBlob, getErrorMessage, pageNumbers } from '../shared/http-utils';
 
 @Component({
   selector: 'app-logs',
@@ -14,18 +16,23 @@ import { UserDto } from '../models/user.model';
 export class LogsComponent implements OnInit {
   logs: LogDto[] = [];
   users: UserDto[] = [];
+  actionTypes: string[] = [];
 
-  // Filtre Değişkenleri
-  selectedUserId: number | null = null;
-  selectedIslem: string = '';
-  singleDate: string = '';
+  filterForm!: FormGroup;
+  appliedFilter: LogFilter = {};
 
-  // Durum Takipçileri
-  isLoading: boolean = false;
-  isExportingExcel: boolean = false;
-  isExportingPdf: boolean = false;
+  page = 1;
+  pageSize = 20;
+  totalCount = 0;
+  totalPages = 0;
+
+  isLoading = false;
+  isExportingExcel = false;
+  isExportingPdf = false;
+  errorMessage = '';
 
   constructor(
+    private fb: FormBuilder,
     private logService: LogService,
     private userService: UserService,
     public authService: AuthService,
@@ -33,104 +40,103 @@ export class LogsComponent implements OnInit {
   ) {}
 
   ngOnInit(): void {
+    this.filterForm = this.fb.group({
+      userId: [null],
+      status: [''],
+      actionType: [''],
+      description: [''],
+      userIp: [''],
+      baslangic: [''],
+      bitis: ['']
+    });
+
     this.loadLogs();
-    this.loadUsers();
+    this.userService.getAll().subscribe({ next: res => (this.users = res) });
+    this.logService.getActionTypes().subscribe({ next: res => (this.actionTypes = res) });
   }
 
-  // Seçilen günü o günün başlangıcı (00:00:00) ve bitişi (23:59:59) olarak aralık formatına çevirir
-  getDateRange(): { startIso?: string; endIso?: string } {
-    if (!this.singleDate) return {};
-    const start = new Date(`${this.singleDate}T00:00:00`);
-    const end = new Date(`${this.singleDate}T23:59:59.999`);
-    return {
-      startIso: start.toISOString(),
-      endIso: end.toISOString()
-    };
-  }
-
-  loadLogs(): void {
-    this.isLoading = true;
-    const userId = this.selectedUserId ? Number(this.selectedUserId) : undefined;
-    const { startIso, endIso } = this.getDateRange();
-
-    this.logService.getAll(userId, this.selectedIslem || undefined, startIso, endIso).subscribe({
-      next: (res) => {
-        this.logs = res || [];
-        this.isLoading = false;
-      },
-      error: (err) => {
-        console.error('Loglar yüklenirken hata oluştu:', err);
-        this.isLoading = false;
-      }
-    });
-  }
-
-  loadUsers(): void {
-    this.userService.getAll().subscribe({
-      next: (res) => {
-        this.users = res || [];
-      },
-      error: (err) => {
-        console.error('Kullanıcı listesi çekilemedi:', err);
-      }
-    });
+  private toIso(local: string): string | null {
+    return local ? new Date(local).toISOString() : null;
   }
 
   applyFilters(): void {
+    const v = this.filterForm.value;
+    if (v.baslangic && v.bitis && new Date(v.baslangic) > new Date(v.bitis)) {
+      this.errorMessage = 'Başlangıç tarihi bitiş tarihinden sonra olamaz.';
+      return;
+    }
+    this.appliedFilter = {
+      userId: v.userId,
+      status: v.status || null,
+      actionType: v.actionType || null,
+      description: v.description?.trim() || null,
+      userIp: v.userIp?.trim() || null,
+      baslangicTarihi: this.toIso(v.baslangic),
+      bitisTarihi: this.toIso(v.bitis)
+    };
+    this.page = 1;
     this.loadLogs();
   }
 
   resetFilters(): void {
-    this.selectedUserId = null;
-    this.selectedIslem = '';
-    this.singleDate = '';
+    this.filterForm.reset({ userId: null, status: '', actionType: '', description: '', userIp: '', baslangic: '', bitis: '' });
+    this.appliedFilter = {};
+    this.page = 1;
     this.loadLogs();
   }
 
-  downloadExcel(): void {
-    this.isExportingExcel = true;
-    const userId = this.selectedUserId ? Number(this.selectedUserId) : undefined;
-    const { startIso, endIso } = this.getDateRange();
-
-    this.logService.exportExcel(userId, this.selectedIslem || undefined, startIso, endIso).subscribe({
-      next: (blob) => {
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `Sistem_Loglari_${new Date().getTime()}.xlsx`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-        this.isExportingExcel = false;
+  loadLogs(): void {
+    this.isLoading = true;
+    this.logService.getPaged({ ...this.appliedFilter, page: this.page, pageSize: this.pageSize }).subscribe({
+      next: res => {
+        this.logs = res.items;
+        this.totalCount = res.totalCount;
+        this.totalPages = res.totalPages;
+        this.isLoading = false;
       },
-      error: (err) => {
-        console.error('Excel indirilirken hata oluştu:', err);
-        this.isExportingExcel = false;
+      error: err => {
+        this.isLoading = false;
+        this.errorMessage = getErrorMessage(err, 'Loglar yüklenemedi.');
       }
     });
   }
 
-  downloadPdf(): void {
-    this.isExportingPdf = true;
-    const userId = this.selectedUserId ? Number(this.selectedUserId) : undefined;
-    const { startIso, endIso } = this.getDateRange();
+  goToPage(p: number | '…'): void {
+    if (p === '…' || p < 1 || p > this.totalPages || p === this.page) return;
+    this.page = p;
+    this.loadLogs();
+  }
 
-    this.logService.exportPdf(userId, this.selectedIslem || undefined, startIso, endIso).subscribe({
-      next: (blob) => {
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `Sistem_Loglari_${new Date().getTime()}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-        this.isExportingPdf = false;
+  changePageSize(size: string): void {
+    this.pageSize = Number(size);
+    this.page = 1;
+    this.loadLogs();
+  }
+
+  get pages(): (number | '…')[] {
+    return pageNumbers(this.page, this.totalPages);
+  }
+
+  get rangeStart(): number {
+    return this.totalCount === 0 ? 0 : (this.page - 1) * this.pageSize + 1;
+  }
+
+  get rangeEnd(): number {
+    return Math.min(this.page * this.pageSize, this.totalCount);
+  }
+
+  /** Ekranda uygulanan filtrelerle dışa aktarma (SRS 3.2.6) */
+  download(format: 'excel' | 'pdf'): void {
+    const flag = format === 'excel' ? 'isExportingExcel' : 'isExportingPdf';
+    this[flag] = true;
+    this.logService.export(format, this.appliedFilter).subscribe({
+      next: blob => {
+        this[flag] = false;
+        downloadBlob(blob, `Sistem_Loglari_${new Date().toISOString().slice(0, 10)}.${format === 'excel' ? 'xlsx' : 'pdf'}`);
       },
-      error: (err) => {
-        console.error('PDF indirilirken hata oluştu:', err);
-        this.isExportingPdf = false;
+      error: () => {
+        this[flag] = false;
+        this.errorMessage = 'Dışa aktarma başarısız oldu. (Failed to export.)';
       }
     });
   }

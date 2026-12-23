@@ -23,9 +23,9 @@
             <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/>
           </svg>
         </span>
-        <span>Mülkler</span>
+        <span>Taşınmazlar</span>
       </a>
-      <a *ngIf="!authService.isAdmin()" routerLink="/analiz" routerLinkActive="active" class="nav-item">
+      <a routerLink="/analiz" routerLinkActive="active" class="nav-item">
         <span class="nav-icon">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
             <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/>
@@ -105,6 +105,7 @@
           </div>
           <div class="header-right-actions">
             <!-- Add New User Button -->
+            <input class="form-control form-control-sm user-search" [formControl]="searchControl" placeholder="Ad veya e-posta ara" aria-label="Kullanıcı ara">
             <button class="add-user-btn" (click)="openAddModal()">
               <span>+ Yeni Kullanıcı Ekle</span>
             </button>
@@ -113,19 +114,20 @@
 
         <!-- Table View -->
         <div class="table-responsive">
-          <table class="data-table">
+          <table class="table table-hover table-sm align-middle data-table mb-0">
             <thead>
               <tr>
                 <th>#</th>
                 <th>Kullanıcı Adı</th>
                 <th>E-posta Adresi</th>
                 <th>Rol Yetkisi</th>
+                <th class="text-end">Taşınmaz</th>
                 <th style="text-align: center; width: 180px;">İşlemler</th>
               </tr>
             </thead>
             <tbody>
               <tr *ngFor="let u of users; let idx = index">
-                <td>{{ idx + 1 }}</td>
+                <td>{{ rangeStart + idx }}</td>
                 <td class="bold-slate">{{ u.kullaniciAdi }}</td>
                 <td>{{ u.email }}</td>
                 <td>
@@ -134,6 +136,7 @@
                     {{ u.rol === 'Admin' ? 'Sistem Yöneticisi (Admin)' : 'Standart Kullanıcı (User)' }}
                   </span>
                 </td>
+                <td class="text-end">{{ u.tasinmazSayisi ?? 0 }}</td>
                 <td class="action-cell-center" style="text-align: center;">
                   <button class="edit-btn-action" (click)="openEditModal(u)" title="Düzenle">
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
@@ -141,7 +144,7 @@
                     </svg>
                     <span>Düzenle</span>
                   </button>
-                  <button class="delete-btn-action" (click)="deleteUser(u.id!)" title="Sil">
+                  <button class="delete-btn-action" (click)="deleteUser(u)" title="Sil">
                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
                       <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
                     </svg>
@@ -150,10 +153,10 @@
                 </td>
               </tr>
               <tr *ngIf="users.length === 0 && !isLoading">
-                <td colspan="5" class="no-data">Sistemde kayıtlı kullanıcı bulunamadı.</td>
+                <td colspan="6" class="no-data">Sistemde kayıtlı kullanıcı bulunamadı.</td>
               </tr>
               <tr *ngIf="isLoading">
-                <td colspan="5" class="loading-state">
+                <td colspan="6" class="loading-state">
                   <div class="spinner-loader"></div>
                   <span>Kullanıcı listesi yükleniyor...</span>
                 </td>
@@ -163,7 +166,14 @@
         </div>
 
         <div class="table-footer">
-          <span class="total-count">Toplam {{ users.length }} kullanıcı hesabı listelendi</span>
+          <span class="total-count">{{ totalCount }} kullanıcıdan {{ rangeStart }}–{{ rangeEnd }} arası</span>
+          <div class="pagination-wrap">
+            <nav class="pagination" aria-label="Sayfalama">
+              <button class="pag-btn" [disabled]="page <= 1" (click)="goToPage(page - 1)">Önceki</button>
+              <button *ngFor="let p of pages" class="pag-btn" [class.active]="p === page" [disabled]="p === '…'" (click)="goToPage(p)">{{ p }}</button>
+              <button class="pag-btn" [disabled]="page >= totalPages" (click)="goToPage(page + 1)">Sonraki</button>
+            </nav>
+          </div>
         </div>
       </section>
       
@@ -221,7 +231,7 @@
 
         <!-- Şifre -->
         <div class="form-group">
-          <label for="modalSifre">ŞİFRE <span style="font-size: 11px; color: #64748b; font-weight: normal; text-transform: none;">(En az 8 karakter; 1 büyük, 1 küçük harf, 1 rakam ve 1 özel karakter)</span> {{ isEditMode ? '(Değiştirmek İstemiyorsanız Boş Bırakın)' : '' }}</label>
+          <label for="modalSifre">ŞİFRE <span class="hint-inline">(8-12 karakter; en az bir harf, bir rakam ve bir özel karakter)</span> {{ isEditMode ? '— değiştirmeyecekseniz boş bırakın' : '' }}</label>
           <div class="input-wrapper" [class.invalid]="userForm.get('sifre')?.invalid && userForm.get('sifre')?.touched">
             <input 
               type="password" 
@@ -231,52 +241,12 @@
           </div>
           
           <!-- Şifre Gereksinimleri Listesi -->
-          <div class="password-checklist-card" style="margin-top: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; box-shadow: inset 0 1px 2px rgba(0,0,0,0.02);">
-            
-            <div [style.color]="checkPasswordRequirement('length') ? '#16a34a' : '#64748b'" 
-                 [style.font-weight]="checkPasswordRequirement('length') ? '600' : '500'"
-                 style="font-size: 12px; display: flex; align-items: center; gap: 8px; transition: all 0.2s;">
-              <span style="font-size: 14px; width: 14px; display: inline-flex; align-items: center; justify-content: center;">{{ checkPasswordRequirement('length') ? '✓' : '•' }}</span>
-              <span>En az 8, en fazla 64 karakter</span>
+          <div class="password-checklist-card">
+            <div *ngFor="let r of passwordRules" class="pw-rule" [class.ok]="checkPasswordRequirement(r.key)">
+              <span class="pw-icon">{{ checkPasswordRequirement(r.key) ? '✓' : '•' }}</span>
+              <span>{{ r.label }}</span>
             </div>
-
-            <div [style.color]="checkPasswordRequirement('lowercase') ? '#16a34a' : '#64748b'" 
-                 [style.font-weight]="checkPasswordRequirement('lowercase') ? '600' : '500'"
-                 style="font-size: 12px; display: flex; align-items: center; gap: 8px; transition: all 0.2s;">
-              <span style="font-size: 14px; width: 14px; display: inline-flex; align-items: center; justify-content: center;">{{ checkPasswordRequirement('lowercase') ? '✓' : '•' }}</span>
-              <span>En az bir küçük harf (a-z, Türkçe harfler dahil)</span>
-            </div>
-
-            <div [style.color]="checkPasswordRequirement('uppercase') ? '#16a34a' : '#64748b'" 
-                 [style.font-weight]="checkPasswordRequirement('uppercase') ? '600' : '500'"
-                 style="font-size: 12px; display: flex; align-items: center; gap: 8px; transition: all 0.2s;">
-              <span style="font-size: 14px; width: 14px; display: inline-flex; align-items: center; justify-content: center;">{{ checkPasswordRequirement('uppercase') ? '✓' : '•' }}</span>
-              <span>En az bir büyük harf (A-Z, Türkçe harfler dahil)</span>
-            </div>
-
-            <div [style.color]="checkPasswordRequirement('digit') ? '#16a34a' : '#64748b'" 
-                 [style.font-weight]="checkPasswordRequirement('digit') ? '600' : '500'"
-                 style="font-size: 12px; display: flex; align-items: center; gap: 8px; transition: all 0.2s;">
-              <span style="font-size: 14px; width: 14px; display: inline-flex; align-items: center; justify-content: center;">{{ checkPasswordRequirement('digit') ? '✓' : '•' }}</span>
-              <span>En az bir rakam (0-9)</span>
-            </div>
-
-            <div [style.color]="checkPasswordRequirement('special') ? '#16a34a' : '#64748b'" 
-                 [style.font-weight]="checkPasswordRequirement('special') ? '600' : '500'"
-                 style="font-size: 12px; display: flex; align-items: center; gap: 8px; transition: all 0.2s;">
-              <span style="font-size: 14px; width: 14px; display: inline-flex; align-items: center; justify-content: center;">{{ checkPasswordRequirement('special') ? '✓' : '•' }}</span>
-              <span>En az bir özel karakter (!@#$%^&*...)</span>
-            </div>
-
-            <div [style.color]="checkPasswordRequirement('noSpace') ? '#16a34a' : '#64748b'" 
-                 [style.font-weight]="checkPasswordRequirement('noSpace') ? '600' : '500'"
-                 style="font-size: 12px; display: flex; align-items: center; gap: 8px; transition: all 0.2s;">
-              <span style="font-size: 14px; width: 14px; display: inline-flex; align-items: center; justify-content: center;">{{ checkPasswordRequirement('noSpace') ? '✓' : '•' }}</span>
-              <span>Boşluk içermemeli</span>
-            </div>
-
           </div>
-
           <div class="error-msg" *ngIf="userForm.get('sifre')?.hasError('required') && userForm.get('sifre')?.touched">
             Yeni şifre alanı zorunludur.
           </div>
@@ -333,8 +303,8 @@
       <p class="dialog-message" style="margin: 0; font-size: 14px; color: #475569; line-height: 1.5;">{{ confirmModalMessage }}</p>
     </div>
     <div class="modal-actions dialog-actions">
-      <button type="button" class="cancel-btn" (click)="closeConfirmModal()">İptal</button>
-      <button type="button" class="save-btn" (click)="onConfirmAction()" style="background-color: #ef4444; color: white;">Evet, Sil</button>
+      <button type="button" class="cancel-btn" (click)="closeConfirmModal()">Hayır</button>
+      <button type="button" class="save-btn" (click)="onConfirmAction()" style="background-color: #ef4444; color: white;">Evet</button>
     </div>
   </div>
 </div>

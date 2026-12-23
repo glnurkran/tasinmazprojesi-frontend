@@ -1,49 +1,55 @@
 import { Component, OnInit, AfterViewInit, OnDestroy } from '@angular/core';
-import { FormBuilder, FormGroup, Validators } from '@angular/forms';
-import { forkJoin } from 'rxjs';
+import { AbstractControl, FormBuilder, FormGroup, ValidationErrors, Validators } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
-import * as XLSX from 'xlsx';
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import { Router } from '@angular/router';
+import { forkJoin, Subscription } from 'rxjs';
+import { debounceTime } from 'rxjs/operators';
 
-// OpenLayers Imports
+// OpenLayers
 import Map from 'ol/Map';
 import View from 'ol/View';
 import TileLayer from 'ol/layer/Tile';
-import OSM from 'ol/source/OSM';
-import { fromLonLat, toLonLat } from 'ol/proj';
+import VectorLayer from 'ol/layer/Vector';
+import VectorSource from 'ol/source/Vector';
 import Feature from 'ol/Feature';
 import Point from 'ol/geom/Point';
 import Polygon from 'ol/geom/Polygon';
-import VectorLayer from 'ol/layer/Vector';
-import VectorSource from 'ol/source/Vector';
+import GeoJSON from 'ol/format/GeoJSON';
+import Draw from 'ol/interaction/Draw';
+import { fromLonLat } from 'ol/proj';
 import { Style, Icon, Stroke, Fill } from 'ol/style';
+import { Geometry } from 'ol/geom';
 
-import { Router } from '@angular/router';
-
-// Services & Models
 import { TasinmazService } from '../services/tasinmaz.service';
 import { IlIlceMahalleService } from '../services/il-ilce-mahalle.service';
 import { AuthService } from '../services/auth.service';
 import { MapManagerService } from '../services/map-manager.service';
-import { TasinmazDto } from '../models/tasinmaz.model';
+import { UserService } from '../services/user.service';
+import { TasinmazDto, TasinmazFilter, TasinmazKesisim, TasinmazSaveDto } from '../models/tasinmaz.model';
 import { IlDto, IlceDto, MahalleDto } from '../models/il-ilce-mahalle.model';
 import { TasinmazResim } from '../models/tasinmaz-resim.model';
+import { UserDto } from '../models/user.model';
+import { downloadBlob, getErrorMessage, pageNumbers } from '../shared/http-utils';
 
-export interface Property {
-  id: number;
-  isim: string;
-  province: string;
-  district: string;
-  neighborhood: string;
-  ada: string;
-  parsel: string;
-  nitelik: string;
-  lat: number;
-  lng: number;
-  address: string;
-  mahalleId: number;
-  userEmail?: string;
+const GEOJSON = new GeoJSON();
+const MAP_PROJ = { dataProjection: 'EPSG:4326', featureProjection: 'EPSG:3857' };
+const TURKIYE_MERKEZ = fromLonLat([35.2433, 38.9637]);
+
+/** Koordinat alanı: tam olarak 4 farklı köşeli GeoJSON poligon olmalı (SRS 2.4, 3.2.2 REQ-4) */
+function dortKoseValidator(control: AbstractControl): ValidationErrors | null {
+  const value = control.value as string;
+  if (!value) return null;
+  try {
+    const coords: number[][] = JSON.parse(value).coordinates[0];
+    const farkli = coords.filter((c, i) => coords.findIndex(d => d[0] === c[0] && d[1] === c[1]) === i);
+    return farkli.length === 4 ? null : { dortKose: true };
+  } catch {
+    return { dortKose: true };
+  }
+}
+
+interface GaleriResmi extends TasinmazResim {
+  url?: string;
 }
 
 @Component({
@@ -52,185 +58,155 @@ export interface Property {
   styleUrls: ['./dashboard.component.scss']
 })
 export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
-  // Properties List
-  properties: Property[] = [];
+  // Liste (sunucu tarafı sayfalama, SRS 3.2.3 REQ-8)
+  properties: TasinmazDto[] = [];
+  page = 1;
+  pageSize = 10;
+  totalCount = 0;
+  totalPages = 0;
+  isLoadingList = false;
   selectedPropertyIds: number[] = [];
 
+  // Harita verisi (aynı filtrelerle tüm kayıtlar) ve kesişimler
+  mapProperties: TasinmazDto[] = [];
+  intersections: TasinmazKesisim[] = [];
 
+  // Ana veriler
+  iller: IlDto[] = [];
+  ilceler: IlceDto[] = [];
+  mahalleler: MahalleDto[] = [];
+  nitelikler: string[] = [];
+  owners: UserDto[] = [];
 
-  // Optional Photo Upload (during Tasinmaz Add)
+  // Filtreler (SRS 3.2.3)
+  filterForm!: FormGroup;
+  appliedFilter: TasinmazFilter = {};
+  filterIlceler: IlceDto[] = [];
+  filterMahalleler: MahalleDto[] = [];
+  showFilters = true;
+
+  // Ekle / düzenle formu
+  isModalOpen = false;
+  isEditMode = false;
+  isSaving = false;
+  editingId: number | null = null;
+  propertyForm!: FormGroup;
+  formIlceler: IlceDto[] = [];
+  formMahalleler: MahalleDto[] = [];
   optionalPhotoFile: File | null = null;
   optionalPhotoPreview: string | null = null;
 
-  isBulkDeleteConfirmOpen: boolean = false;
-
-  // Coğrafi Veri Listeleri
-  illerList: IlDto[] = [];
-  ilcelerList: IlceDto[] = [];
-  mahallelerList: MahalleDto[] = [];
-
-  // Veritabanından gelen orijinal listeler (Mock verilerle harmanlanmamış olanlar)
-  dbIller: IlDto[] = [];
-  dbIlceler: IlceDto[] = [];
-  dbMahalleler: MahalleDto[] = [];
-
-  // Filtrelenmiş Seçim Listeleri (Cascading Dropdown)
-  filteredIlceler: IlceDto[] = [];
-  filteredMahalleler: MahalleDto[] = [];
-
-  // OpenLayers Main Map State
+  // Ana harita
   mainMap!: Map;
   mainView!: View;
   mainBaseLayer!: TileLayer<any>;
-  mainVectorSource!: VectorSource;
-  mainVectorLayer!: VectorLayer<VectorSource>;
-
-  // OpenLayers Mini Map State (Modal)
-  miniMap: Map | null = null;
-  miniView: View | null = null;
-  miniBaseLayer: TileLayer<any> | null = null;
-  miniVectorSource: VectorSource | null = null;
-  miniVectorLayer: VectorLayer<VectorSource> | null = null;
-
-  // Map & Popup State
-  selectedProperty: Property | null = null;
-  popupOverlayCoordinate: number[] | null = null;
+  propertySource = new VectorSource();
+  propertyLayer!: VectorLayer<VectorSource>;
+  intersectionSource = new VectorSource();
+  intersectionLayer!: VectorLayer<VectorSource>;
+  selectedProperty: TasinmazDto | null = null;
   showLayerPanel = false;
 
-  // Search
-  searchQuery: string = '';
+  // Modal mini harita (4 köşe çizimi)
+  miniMap: Map | null = null;
+  miniBaseLayer: TileLayer<any> | null = null;
+  miniSource: VectorSource | null = null;
+  miniLayer: VectorLayer<VectorSource> | null = null;
+  drawInteraction: Draw | null = null;
+  drawnPointCount = 0;
 
-  // Add/Edit Modal Control
-  isModalOpen: boolean = false;
-  isEditMode: boolean = false;
-  editingId: number | null = null;
-  propertyForm!: FormGroup;
+  // Detay / galeri
+  isDetailOpen = false;
+  detailProperty: TasinmazDto | null = null;
+  gallery: GaleriResmi[] = [];
+  isGalleryLoading = false;
+  isUploadingPhoto = false;
+  previewImage: GaleriResmi | null = null;
 
-  // Custom Delete Confirm State
-  isDeleteConfirmOpen: boolean = false;
-  propertyToDelete: Property | null = null;
+  // Onay / bilgi pencereleri
+  isDeleteConfirmOpen = false;
+  propertyToDelete: TasinmazDto | null = null;
+  isBulkDeleteConfirmOpen = false;
+  isInfoAlertOpen = false;
+  infoAlertTitle = '';
+  infoAlertMessage = '';
 
-  // Custom Info Alert State
-  isInfoAlertOpen: boolean = false;
-  infoAlertTitle: string = '';
-  infoAlertMessage: string = '';
-  
-  lastGeocodedAddress: string = '';
+  isExportingExcel = false;
+  isExportingPdf = false;
+  isImportingExcel = false;
 
-  isExportingExcel: boolean = false;
-  isExportingPdf: boolean = false;
-  isImportingExcel: boolean = false;
+  private subs: Subscription[] = [];
 
   constructor(
     private fb: FormBuilder,
     private tasinmazService: TasinmazService,
     private geoService: IlIlceMahalleService,
+    private userService: UserService,
     public authService: AuthService,
     private router: Router,
     private http: HttpClient,
     public mapManager: MapManagerService
   ) {}
 
-  logout(): void {
-    this.authService.logout();
-    this.router.navigate(['/login']);
+  get isAdmin(): boolean {
+    return this.authService.isAdmin();
   }
 
+  // ---------------------------------------------------------------- yaşam döngüsü
+
   ngOnInit(): void {
-    // Form yapılandırması (İlçe ve Mahalle varsayılan olarak kilitli başlatılır)
+    this.filterForm = this.fb.group({
+      ilId: [null],
+      ilceId: [{ value: null, disabled: true }],
+      mahalleId: [{ value: null, disabled: true }],
+      ada: ['', Validators.pattern(/^\d*$/)],
+      parsel: ['', Validators.pattern(/^\d*$/)],
+      adres: [''],
+      nitelik: [''],
+      ownerId: [null]
+    });
+
     this.propertyForm = this.fb.group({
-      isim: ['', [Validators.required, Validators.minLength(3)]], // Taşınmaz adı eklendi
-      province: ['', Validators.required],
-      district: [{ value: '', disabled: true }, Validators.required],
-      neighborhood: [{ value: '', disabled: true }, Validators.required],
-      nitelik: ['Daire', Validators.required],
+      isim: ['', [Validators.required, Validators.minLength(3), Validators.maxLength(100)]],
+      ilId: [null, Validators.required],
+      ilceId: [{ value: null, disabled: true }, Validators.required],
+      mahalleId: [{ value: null, disabled: true }, Validators.required],
+      nitelik: ['', Validators.required],
       ada: ['', [Validators.required, Validators.pattern(/^\d+$/)]],
-      parsel: ['', [Validators.required, Validators.pattern(/^\d+$/)]],
-      lat: [39.9208, [Validators.required, Validators.pattern(/^-?\d+(\.\d+)?$/)]],
-      lng: [32.8541, [Validators.required, Validators.pattern(/^-?\d+(\.\d+)?$/)]],
-      address: ['', Validators.required]
+      parsel: ['', [Validators.required, Validators.pattern(/^[1-9]\d*$/)]],
+      adres: ['', [Validators.required, Validators.maxLength(250)]],
+      koordinat: ['', [Validators.required, dortKoseValidator]]
     });
 
-    // Form koordinat değişimlerini haritaya anlık yansıt
-    this.propertyForm.get('lat')?.valueChanges.subscribe(val => {
-      if (val === null || val === '') return;
-      const lat = Number(val);
-      const lngVal = this.propertyForm.get('lng')?.value;
-      if (lngVal === null || lngVal === '') return;
-      const lng = Number(lngVal);
-      if (!isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90) {
-        this.updateMiniMapMarker(lat, lng);
-      }
-    });
+    this.bindCascade(this.filterForm, 'filter');
+    this.bindCascade(this.propertyForm, 'form');
 
-    this.propertyForm.get('lng')?.valueChanges.subscribe(val => {
-      if (val === null || val === '') return;
-      const lng = Number(val);
-      const latVal = this.propertyForm.get('lat')?.value;
-      if (latVal === null || latVal === '') return;
-      const lat = Number(latVal);
-      if (!isNaN(lat) && !isNaN(lng) && lng >= -180 && lng <= 180) {
-        this.updateMiniMapMarker(lat, lng);
-      }
-    });
-
-    // İl seçim değerinin değişimi (Cascading Dropdown)
-    this.propertyForm.get('province')?.valueChanges.subscribe(provName => {
-      const districtCtrl = this.propertyForm.get('district');
-      const neighCtrl = this.propertyForm.get('neighborhood');
-
-      // Alt seçimleri sıfırla ve kilitle
-      districtCtrl?.setValue('');
-      districtCtrl?.disable();
-      neighCtrl?.setValue('');
-      neighCtrl?.disable();
-
-      this.filteredIlceler = [];
-      this.filteredMahalleler = [];
-
-      if (provName) {
-        const il = this.illerList.find(i => i.ilAdi.toLowerCase() === provName.toLowerCase());
-        if (il) {
-          this.filteredIlceler = this.ilcelerList.filter(i => i.ilId === il.id);
-          districtCtrl?.enable();
+    // Mahalle seçilince mini haritayı o bölgeye götür (yalnızca konumlama; koordinat kullanıcı tarafından çizilir)
+    this.subs.push(
+      this.propertyForm.get('mahalleId')!.valueChanges.pipe(debounceTime(400)).subscribe(id => {
+        if (id && this.isModalOpen && !this.propertyForm.get('koordinat')!.value) {
+          this.focusMiniMapOnMahalle(Number(id));
         }
-      }
+      })
+    );
+
+    forkJoin({
+      adres: this.geoService.getAll(),
+      nitelikler: this.tasinmazService.getNitelikler()
+    }).subscribe({
+      next: ({ adres, nitelikler }) => {
+        this.iller = [...adres.iller].sort((a, b) => a.ilAdi.localeCompare(b.ilAdi, 'tr'));
+        this.ilceler = adres.ilceler;
+        this.mahalleler = adres.mahalleler;
+        this.nitelikler = nitelikler;
+        this.reload();
+      },
+      error: err => this.openInfoAlert('Hata', getErrorMessage(err, 'Ana veriler yüklenemedi.'))
     });
 
-    // İlçe seçim değerinin değişimi (Cascading Dropdown)
-    this.propertyForm.get('district')?.valueChanges.subscribe(distName => {
-      const neighCtrl = this.propertyForm.get('neighborhood');
-
-      // Mahalle seçimini sıfırla ve kilitle
-      neighCtrl?.setValue('');
-      neighCtrl?.disable();
-
-      this.filteredMahalleler = [];
-
-      if (distName) {
-        const provName = this.propertyForm.get('province')?.value;
-        const il = this.illerList.find(i => i.ilAdi.toLowerCase() === provName.toLowerCase());
-        const ilce = il ? this.ilcelerList.find(i => i.ilId === il.id && i.ilceAdi.toLowerCase() === distName.toLowerCase()) : null;
-        if (ilce) {
-          this.filteredMahalleler = this.mahallelerList.filter(m => m.ilceId === ilce.id);
-          neighCtrl?.enable();
-        }
-      }
-    });
-
-    // Mahalle seçiminin değişimi (Otomatik Coğrafi Konum Bulma)
-    this.propertyForm.get('neighborhood')?.valueChanges.subscribe(neighName => {
-      if (neighName) {
-        const provName = this.propertyForm.get('province')?.value;
-        const distName = this.propertyForm.get('district')?.value;
-        if (provName && distName) {
-          this.triggerAutoGeocoding(provName, distName, neighName);
-        }
-      }
-    });
-
-    // İlk olarak coğrafi verileri ve taşınmazları yükle
-    this.loadGeographicalAndPropertiesData();
+    if (this.isAdmin) {
+      this.userService.getAll().subscribe({ next: users => (this.owners = users) });
+    }
   }
 
   ngAfterViewInit(): void {
@@ -238,214 +214,148 @@ export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
-    if (this.mainMap) {
-      this.mainMap.setTarget(undefined);
-    }
-    if (this.miniMap) {
-      this.miniMap.setTarget(undefined);
-    }
+    this.subs.forEach(s => s.unsubscribe());
+    this.mainMap?.setTarget(undefined);
+    this.destroyMiniMap();
+    this.revokeGallery();
   }
 
-  // Coğrafi verileri ve taşınmazları yükler
-  loadGeographicalAndPropertiesData(): void {
-    forkJoin({
-      iller: this.geoService.getIller(),
-      ilceler: this.geoService.getIlceler(),
-      mahalleler: this.geoService.getMahalleler()
-    }).subscribe({
-      next: (res) => {
-        const dbIller = res.iller || [];
-        const dbIlceler = res.ilceler || [];
-        const dbMahalleler = res.mahalleler || [];
-
-        // Orijinal veritabanı kayıtlarını sakla (kaydederken kontrol etmek için)
-        this.dbIller = [...dbIller];
-        this.dbIlceler = [...dbIlceler];
-        this.dbMahalleler = [...dbMahalleler];
-
-        // Örnek verilerimizin listesi (Ankara, İstanbul, İzmir)
-        const sampleIller = [
-          { id: 1, ilAdi: 'Ankara' },
-          { id: 2, ilAdi: 'İstanbul' },
-          { id: 3, ilAdi: 'İzmir' }
-        ];
-
-        const sampleIlceler = [
-          { id: 10, ilceAdi: 'Çankaya', ilId: 1 },
-          { id: 11, ilceAdi: 'Keçiören', ilId: 1 },
-          { id: 20, ilceAdi: 'Kadıköy', ilId: 2 },
-          { id: 21, ilceAdi: 'Beşiktaş', ilId: 2 },
-          { id: 30, ilceAdi: 'Bornova', ilId: 3 },
-          { id: 31, ilceAdi: 'Karşıyaka', ilId: 3 }
-        ];
-
-        const sampleMahalleler = [
-          { id: 100, mahalleAdi: 'Bahçelievler', ilceId: 10 },
-          { id: 101, mahalleAdi: 'Kavaklıdere', ilceId: 10 },
-          { id: 110, mahalleAdi: 'Etlik', ilceId: 11 },
-          { id: 111, mahalleAdi: 'Ayvalı', ilceId: 11 },
-          { id: 200, mahalleAdi: 'Moda', ilceId: 20 },
-          { id: 201, mahalleAdi: 'Bostancı', ilceId: 20 },
-          { id: 210, mahalleAdi: 'Bebek', ilceId: 21 },
-          { id: 211, mahalleAdi: 'Ortaköy', ilceId: 21 },
-          { id: 300, mahalleAdi: 'Kazımdirik', ilceId: 30 },
-          { id: 301, mahalleAdi: 'Erzene', ilceId: 30 },
-          { id: 310, mahalleAdi: 'Mavişehir', ilceId: 31 },
-          { id: 311, mahalleAdi: 'Bostanlı', ilceId: 31 }
-        ];
-
-        // 1. İller Birleştirilir (Mükerrerlik engellenir)
-        const mergedIller = [...dbIller];
-        sampleIller.forEach(si => {
-          if (!mergedIller.some(i => i.ilAdi.toLowerCase() === si.ilAdi.toLowerCase())) {
-            mergedIller.push(si);
-          }
-        });
-        this.illerList = mergedIller;
-
-        // 2. İlçeler Birleştirilir (İl ID eşleştirmeleri korunur)
-        const mergedIlceler = [...dbIlceler];
-        sampleIlceler.forEach(sic => {
-          const matchingSampleIl = sampleIller.find(i => i.id === sic.ilId);
-          if (matchingSampleIl) {
-            const activeIl = this.illerList.find(i => i.ilAdi.toLowerCase() === matchingSampleIl.ilAdi.toLowerCase());
-            if (activeIl) {
-              if (!mergedIlceler.some(ic => ic.ilceAdi.toLowerCase() === sic.ilceAdi.toLowerCase() && ic.ilId === activeIl.id)) {
-                mergedIlceler.push({
-                  id: sic.id,
-                  ilceAdi: sic.ilceAdi,
-                  ilId: activeIl.id!
-                });
-              }
-            }
-          }
-        });
-        this.ilcelerList = mergedIlceler;
-
-        // 3. Mahalleler Birleştirilir (İlçe ID eşleştirmeleri korunur)
-        const mergedMahalleler = [...dbMahalleler];
-        sampleMahalleler.forEach(sm => {
-          const matchingSampleIlce = sampleIlceler.find(ic => ic.id === sm.ilceId);
-          if (matchingSampleIlce) {
-            const activeIlce = this.ilcelerList.find(ic => ic.ilceAdi.toLowerCase() === matchingSampleIlce.ilceAdi.toLowerCase());
-            if (activeIlce) {
-              if (!mergedMahalleler.some(m => m.mahalleAdi.toLowerCase() === sm.mahalleAdi.toLowerCase() && m.ilceId === activeIlce.id)) {
-                mergedMahalleler.push({
-                  id: sm.id,
-                  mahalleAdi: sm.mahalleAdi,
-                  ilceId: activeIlce.id!
-                });
-              }
-            }
-          }
-        });
-        this.mahallelerList = mergedMahalleler;
-
-        this.loadProperties();
-      },
-      error: (err) => {
-        console.error('Coğrafi veriler yüklenirken hata oluştu:', err);
-      }
-    });
+  logout(): void {
+    this.authService.logout();
+    this.router.navigate(['/login']);
   }
 
-  // Taşınmazları API'den çeker ve frontend modelleriyle eşleştirir
-  loadProperties(): void {
-    this.selectedPropertyIds = [];
-    this.tasinmazService.getAll().subscribe({
-      next: (res) => {
-        this.properties = res.map(p => {
-          // MahalleId üzerinden hiyerarşik İl, İlçe ve Mahalle adlarını eşleştir
-          const mah = this.mahallelerList.find(m => m.id === p.mahalleId);
-          const mahName = mah ? mah.mahalleAdi : '';
-          const ilceId = mah ? mah.ilceId : 0;
+  // ---------------------------------------------------------------- il/ilçe/mahalle zinciri
 
-          const ilce = this.ilcelerList.find(i => i.id === ilceId);
-          const ilceName = ilce ? ilce.ilceAdi : '';
-          const ilId = ilce ? ilce.ilId : 0;
+  private bindCascade(form: FormGroup, target: 'filter' | 'form'): void {
+    const ilce = form.get('ilceId')!;
+    const mahalle = form.get('mahalleId')!;
 
-          const il = this.illerList.find(i => i.id === ilId);
-          const ilName = il ? il.ilAdi : '';
+    this.subs.push(form.get('ilId')!.valueChanges.subscribe(ilId => {
+      const list = ilId ? this.ilceler.filter(i => i.ilId === Number(ilId)).sort((a, b) => a.ilceAdi.localeCompare(b.ilceAdi, 'tr')) : [];
+      if (target === 'filter') this.filterIlceler = list; else this.formIlceler = list;
+      ilce.setValue(null, { emitEvent: true });
+      ilId ? ilce.enable({ emitEvent: false }) : ilce.disable({ emitEvent: false });
+    }));
 
-          // Koordinat formatını çöz (örn: "39.9208, 32.8541")
-          let lat = 39.9208;
-          let lng = 32.8541;
-          if (p.koordinatBilgisi) {
-            const coords = p.koordinatBilgisi.split(',');
-            if (coords.length === 2) {
-              lat = Number(coords[0].trim());
-              lng = Number(coords[1].trim());
-            }
-          }
+    this.subs.push(ilce.valueChanges.subscribe(ilceId => {
+      const list = ilceId ? this.mahalleler.filter(m => m.ilceId === Number(ilceId)).sort((a, b) => a.mahalleAdi.localeCompare(b.mahalleAdi, 'tr')) : [];
+      if (target === 'filter') this.filterMahalleler = list; else this.formMahalleler = list;
+      mahalle.setValue(null);
+      ilceId ? mahalle.enable({ emitEvent: false }) : mahalle.disable({ emitEvent: false });
+    }));
+  }
 
-          return {
-            id: p.id!,
-            isim: p.isim,
-            province: ilName || 'Bilinmiyor',
-            district: ilceName || 'Bilinmiyor',
-            neighborhood: mahName || 'Bilinmiyor',
-            ada: p.ada,
-            parsel: p.parsel.toString(),
-            nitelik: p.nitelik,
-            lat: lat,
-            lng: lng,
-            address: p.adres,
-            mahalleId: p.mahalleId,
-            userEmail: (p as any).userEmail || (p as any).UserEmail || (p as any).email || '-'
-          };
-        });
+  // ---------------------------------------------------------------- filtre + sayfalama
 
-        this.updateMainMapFeatures();
+  applyFilter(): void {
+    if (this.filterForm.invalid) {
+      this.filterForm.markAllAsTouched();
+      this.openInfoAlert('Geçersiz Filtre', 'Ada ve parsel alanlarına yalnızca rakam girilebilir.');
+      return;
+    }
+    const v = this.filterForm.getRawValue();
+    this.appliedFilter = {
+      ilId: v.ilId ? Number(v.ilId) : null,
+      ilceId: v.ilceId ? Number(v.ilceId) : null,
+      mahalleId: v.mahalleId ? Number(v.mahalleId) : null,
+      ada: v.ada?.trim() || null,
+      parsel: v.parsel ? Number(v.parsel) : null,
+      adres: v.adres?.trim() || null,
+      nitelik: v.nitelik || null,
+      ownerId: this.isAdmin && v.ownerId ? Number(v.ownerId) : null
+    };
+    this.page = 1;
+    this.reload();
+  }
 
-        // Varsayılan ilk taşınmaza odaklan (zoom yapmadan)
-        if (this.properties.length > 0) {
-          setTimeout(() => {
-            this.selectProperty(this.properties[0], false);
-          }, 300);
+  clearFilter(): void {
+    this.filterForm.reset({ ilId: null, ilceId: null, mahalleId: null, ada: '', parsel: '', adres: '', nitelik: '', ownerId: null });
+    this.appliedFilter = {};
+    this.page = 1;
+    this.reload();
+  }
+
+  get activeFilterCount(): number {
+    return Object.values(this.appliedFilter).filter(v => v !== null && v !== undefined && v !== '').length;
+  }
+
+  /** Liste + harita + kesişimleri birlikte yeniler */
+  reload(): void {
+    this.loadPage();
+    this.loadMap();
+  }
+
+  loadPage(): void {
+    this.isLoadingList = true;
+    this.tasinmazService.getPaged({ ...this.appliedFilter, page: this.page, pageSize: this.pageSize }).subscribe({
+      next: res => {
+        this.properties = res.items;
+        this.totalCount = res.totalCount;
+        this.totalPages = res.totalPages;
+        this.page = res.page;
+        this.selectedPropertyIds = this.selectedPropertyIds.filter(id => res.items.some(p => p.id === id));
+        this.isLoadingList = false;
+        // Silme sonrası boş kalan son sayfadan bir önceki sayfaya dön
+        if (res.items.length === 0 && this.page > 1) {
+          this.goToPage(this.page - 1);
         }
       },
-      error: (err) => {
-        console.error('Taşınmaz listesi çekilemedi:', err);
+      error: err => {
+        this.isLoadingList = false;
+        this.openInfoAlert('Hata', getErrorMessage(err, 'Taşınmaz listesi alınamadı.'));
       }
     });
   }
 
-  // Veritabanında İl/İlçe/Mahalle kontrol edip yoksa oluşturan akıllı metot (Self-Healing CBS Seeding)
-  async getOrCreateMahalleId(provinceName: string, districtName: string, neighborhoodName: string): Promise<number> {
-    // 1. İl kontrolü (Gerçek veritabanı listesinde ara)
-    let il = this.dbIller.find(i => i.ilAdi.toLowerCase() === provinceName.toLowerCase());
-    if (!il) {
-      il = await this.geoService.addIl({ ilAdi: provinceName }).toPromise();
-      if (il) {
-        this.dbIller.push(il);
-        this.illerList.push(il);
-      }
-    }
-
-    // 2. İlçe kontrolü (Gerçek veritabanı listesinde ara)
-    let ilce = this.dbIlceler.find(c => c.ilId === il!.id && c.ilceAdi.toLowerCase() === districtName.toLowerCase());
-    if (!ilce) {
-      ilce = await this.geoService.addIlce({ ilceAdi: districtName, ilId: il!.id! }).toPromise();
-      if (ilce) {
-        this.dbIlceler.push(ilce);
-        this.ilcelerList.push(ilce);
-      }
-    }
-
-    // 3. Mahalle kontrolü (Gerçek veritabanı listesinde ara)
-    let mahalle = this.dbMahalleler.find(m => m.ilceId === ilce!.id && m.mahalleAdi.toLowerCase() === neighborhoodName.toLowerCase());
-    if (!mahalle) {
-      mahalle = await this.geoService.addMahalle({ mahalleAdi: neighborhoodName, ilceId: ilce!.id! }).toPromise();
-      if (mahalle) {
-        this.dbMahalleler.push(mahalle);
-        this.mahallelerList.push(mahalle);
-      }
-    }
-
-    return mahalle!.id!;
+  loadMap(): void {
+    forkJoin({
+      list: this.tasinmazService.getForMap(this.appliedFilter),
+      kesisim: this.tasinmazService.getIntersections(this.appliedFilter)
+    }).subscribe({
+      next: ({ list, kesisim }) => {
+        this.mapProperties = list;
+        this.intersections = kesisim;
+        this.renderMapFeatures();
+        if (this.selectedProperty && !list.some(p => p.id === this.selectedProperty!.id)) {
+          this.selectedProperty = null;
+        }
+        this.fitToData();
+      },
+      error: err => console.error('Harita verisi alınamadı', err)
+    });
   }
 
-  // OpenLayers Main Map Initialization with DOM element safety check and retry loop
+  goToPage(p: number | '…'): void {
+    if (p === '…' || p < 1 || p > this.totalPages || p === this.page) return;
+    this.page = p;
+    this.loadPage();
+  }
+
+  changePageSize(size: string): void {
+    this.pageSize = Number(size);
+    this.page = 1;
+    this.loadPage();
+  }
+
+  get pages(): (number | '…')[] {
+    return pageNumbers(this.page, this.totalPages);
+  }
+
+  get rangeStart(): number {
+    return this.totalCount === 0 ? 0 : (this.page - 1) * this.pageSize + 1;
+  }
+
+  get rangeEnd(): number {
+    return Math.min(this.page * this.pageSize, this.totalCount);
+  }
+
+  isIntersecting(id: number): boolean {
+    return this.intersections.some(k => k.tasinmazId1 === id || k.tasinmazId2 === id);
+  }
+
+  // ---------------------------------------------------------------- ana harita
+
   initMainMap(): void {
     const el = document.getElementById('main-map');
     if (!el) {
@@ -453,324 +363,494 @@ export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    this.mainVectorSource = new VectorSource();
-    this.mainVectorLayer = new VectorLayer({
-      source: this.mainVectorSource
+    this.propertyLayer = new VectorLayer({ source: this.propertySource, zIndex: 1 });
+    this.intersectionLayer = new VectorLayer({
+      source: this.intersectionSource,
+      zIndex: 2,
+      style: new Style({
+        stroke: new Stroke({ color: '#b91c1c', width: 2, lineDash: [6, 4] }),
+        fill: new Fill({ color: 'rgba(220, 38, 38, 0.45)' })
+      })
     });
 
-    this.mainView = new View({
-      center: fromLonLat([35.2433, 38.9637]), // Türkiye Coğrafi Merkezi
-      zoom: 6.2,
-      minZoom: 4,
-      maxZoom: 19
-    });
-
-    this.mainBaseLayer = new TileLayer({
-      source: this.mapManager.createBaseSource(this.mapManager.baseLayerType)
-    });
+    this.mainView = new View({ center: TURKIYE_MERKEZ, zoom: 6, minZoom: 4, maxZoom: 20 });
+    this.mainBaseLayer = new TileLayer({ source: this.mapManager.createBaseSource(this.mapManager.baseLayerType) });
 
     this.mainMap = new Map({
       target: 'main-map',
-      layers: [
-        this.mainBaseLayer,
-        this.mainVectorLayer
-      ],
+      layers: [this.mainBaseLayer, this.propertyLayer, this.intersectionLayer],
       view: this.mainView,
       controls: []
     });
 
-    // Apply settings from MapManager (Base map type, visibility, opacity, ScaleLine)
-    this.mapManager.applyMapSettings(this.mainMap, this.mainBaseLayer, this.mainVectorLayer);
+    this.applyCurrentMapSettings();
 
-    this.mainMap.on('click', (evt) => {
-      let found = false;
+    this.mainMap.on('click', evt => {
+      let found: TasinmazDto | null = null;
       this.mainMap.forEachFeatureAtPixel(evt.pixel, (feature: any) => {
-        const prop = feature.get('property') as Property;
-        if (prop) {
-          this.selectProperty(prop);
-          found = true;
-        }
+        const p = feature.get('property') as TasinmazDto | undefined;
+        if (p && !found) found = p;
       });
-
-      if (!found) {
-        this.closeMapPopup();
-      }
+      found ? this.selectProperty(found, false) : this.closeMapPopup();
     });
 
-    this.updateMainMapFeatures();
+    this.mainMap.on('pointermove', evt => {
+      const hit = this.mainMap.hasFeatureAtPixel(evt.pixel);
+      (this.mainMap.getTargetElement() as HTMLElement).style.cursor = hit ? 'pointer' : '';
+    });
+
+    this.renderMapFeatures();
   }
 
-  // Create property boundaries Polygon
-  createPropertyPolygon(lng: number, lat: number): Polygon {
-    const dLat = 0.0004; // ~40m
-    const dLng = 0.0006; // ~50m
-    const p1 = fromLonLat([lng - dLng, lat - dLat]);
-    const p2 = fromLonLat([lng + dLng, lat - dLat]);
-    const p3 = fromLonLat([lng + dLng, lat + dLat]);
-    const p4 = fromLonLat([lng - dLng, lat + dLat]);
-    return new Polygon([[p1, p2, p3, p4, p1]]);
-  }
+  private renderMapFeatures(): void {
+    if (!this.propertyLayer) return;
+    this.propertySource.clear();
+    this.intersectionSource.clear();
 
-  // Main Map Pin Refresh
-  updateMainMapFeatures(): void {
-    if (!this.mainVectorSource) return;
-    this.mainVectorSource.clear();
+    this.mapProperties.forEach(p => {
+      const isSelected = this.selectedProperty?.id === p.id;
+      const color = isSelected ? '#ef4444' : '#1e88e5';
 
-    this.properties.forEach(p => {
-      // 1. Point Marker feature
-      const markerFeature = new Feature({
-        geometry: new Point(fromLonLat([p.lng, p.lat])),
-        property: p
-      });
-
-      const isSelected = this.selectedProperty && this.selectedProperty.id === p.id;
-      const fillHex = isSelected ? '%23ef4444' : '%231e88e5'; // Kırmızı : Mavi
-      const scale = isSelected ? 1.2 : 0.9;
-      
-      const pinSvg = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="36" height="36" fill="${fillHex}"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/></svg>`;
-
-      markerFeature.setStyle(new Style({
-        image: new Icon({
-          src: pinSvg,
-          scale: scale,
-          anchor: [0.5, 1]
-        })
+      // 1) Sınır poligonu (gerçek 4 köşe)
+      const poly = GEOJSON.readGeometry(p.koordinatBilgisi, MAP_PROJ) as Polygon;
+      const polyFeature = new Feature({ geometry: poly, property: p });
+      polyFeature.setStyle(new Style({
+        stroke: new Stroke({ color, width: isSelected ? 3 : 2 }),
+        fill: new Fill({ color: isSelected ? 'rgba(239,68,68,0.2)' : 'rgba(30,136,229,0.2)' })
       }));
 
-      // 2. Polygon Boundary feature
-      const polygonGeom = this.createPropertyPolygon(p.lng, p.lat);
-      const polygonFeature = new Feature({
-        geometry: polygonGeom,
-        property: p
-      });
+      // 2) Ağırlık merkezinde işaretçi (SRS 3.2.7 REQ-2)
+      const marker = new Feature({ geometry: new Point(fromLonLat([p.merkezBoylam, p.merkezEnlem])), property: p });
+      const pin = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="36" height="36" fill="${encodeURIComponent(color)}"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/></svg>`;
+      marker.setStyle(new Style({ image: new Icon({ src: pin, scale: isSelected ? 1.15 : 0.85, anchor: [0.5, 1] }), zIndex: isSelected ? 10 : 1 }));
 
-      const strokeColor = isSelected ? '#ef4444' : '#1e88e5';
-      const strokeWidth = isSelected ? 3 : 2;
-      const fillColor = isSelected ? 'rgba(239, 68, 68, 0.2)' : 'rgba(30, 136, 229, 0.2)';
+      this.propertySource.addFeature(polyFeature);
+      this.propertySource.addFeature(marker);
+    });
 
-      polygonFeature.setStyle(new Style({
-        stroke: new Stroke({
-          color: strokeColor,
-          width: strokeWidth
-        }),
-        fill: new Fill({
-          color: fillColor
-        })
-      }));
-
-      this.mainVectorSource.addFeature(polygonFeature);
-      this.mainVectorSource.addFeature(markerFeature);
+    // 3) Üst üste binen taşınmazların kesişim alanları (SRS 2.2 madde 11)
+    this.intersections.forEach(k => {
+      const geom = GEOJSON.readGeometry(k.kesisimGeoJson, MAP_PROJ) as Geometry;
+      this.intersectionSource.addFeature(new Feature({ geometry: geom, kesisim: k }));
     });
   }
 
-  // Mini Map (Modal) Initialization with DOM element safety check and retry loop
-  initMiniMap(lat: number, lng: number): void {
-    if (this.miniMap) {
-      this.miniMap.setTarget(undefined);
-      this.miniMap = null;
-    }
-
-    const tryInit = (retries = 0) => {
-      const el = document.getElementById('mini-map');
-      if (!el) {
-        if (retries < 15) {
-          setTimeout(() => tryInit(retries + 1), 80);
-        }
-        return;
-      }
-
-      this.miniVectorSource = new VectorSource();
-      const markerFeature = new Feature({
-        geometry: new Point(fromLonLat([lng, lat]))
-      });
-
-      const pinSvg = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="36" height="36" fill="%23ef4444"><path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/></svg>`;
-      
-      markerFeature.setStyle(new Style({
-        image: new Icon({
-          src: pinSvg,
-          scale: 0.9,
-          anchor: [0.5, 1]
-        })
-      }));
-
-      this.miniVectorSource.addFeature(markerFeature);
-
-      this.miniVectorLayer = new VectorLayer({
-        source: this.miniVectorSource
-      });
-
-      this.miniView = new View({
-        center: fromLonLat([lng, lat]),
-        zoom: 12,
-        minZoom: 2,
-        maxZoom: 19
-      });
-
-      this.miniBaseLayer = new TileLayer({
-        source: this.mapManager.createBaseSource(this.mapManager.baseLayerType)
-      });
-
-      this.miniMap = new Map({
-        target: 'mini-map',
-        layers: [
-          this.miniBaseLayer,
-          this.miniVectorLayer
-        ],
-        view: this.miniView,
-        controls: []
-      });
-
-      // Apply MapManager settings (visibility, base layer type, opacity, scale line)
-      this.mapManager.applyMapSettings(this.miniMap, this.miniBaseLayer, this.miniVectorLayer);
-
-      this.miniMap.on('click', (evt) => {
-        const coords = toLonLat(evt.coordinate);
-        const clickedLng = Number(coords[0].toFixed(5));
-        const clickedLat = Number(coords[1].toFixed(5));
-
-        this.propertyForm.patchValue({
-          lat: clickedLat,
-          lng: clickedLng
-        });
-
-        markerFeature.setGeometry(new Point(evt.coordinate));
-      });
-    };
-
-    setTimeout(() => tryInit(), 80);
-  }
-
-  // Mini Map Marker Position Sync
-  updateMiniMapMarker(lat: number, lng: number): void {
-    if (this.miniVectorSource && this.miniView) {
-      const features = this.miniVectorSource.getFeatures();
-      if (features.length > 0) {
-        features.forEach((feat: any) => {
-          const geom = feat.getGeometry();
-          if (geom instanceof Point) {
-            feat.setGeometry(new Point(fromLonLat([lng, lat])));
-          }
-        });
-      }
-      this.miniView.setCenter(fromLonLat([lng, lat]));
+  private fitToData(): void {
+    if (!this.mainView || this.selectedProperty) return;
+    const extent = this.propertySource.getExtent();
+    if (this.mapProperties.length > 0 && extent && isFinite(extent[0])) {
+      this.mainView.fit(extent, { padding: [60, 60, 60, 60], maxZoom: 16, duration: 500 });
     }
   }
 
-  // Layer control panel helper methods
+  selectProperty(property: TasinmazDto, zoom = true): void {
+    this.selectedProperty = property;
+    this.renderMapFeatures();
+    if (zoom && this.mainView) {
+      const geom = GEOJSON.readGeometry(property.koordinatBilgisi, MAP_PROJ) as Polygon;
+      this.mainView.fit(geom.getExtent(), { padding: [80, 80, 80, 80], maxZoom: 18, duration: 800 });
+    }
+  }
+
+  closeMapPopup(): void {
+    this.selectedProperty = null;
+    this.renderMapFeatures();
+  }
+
+  zoomIn(): void {
+    const z = this.mainView?.getZoom();
+    if (z !== undefined) this.mainView.animate({ zoom: z + 1, duration: 250 });
+  }
+
+  zoomOut(): void {
+    const z = this.mainView?.getZoom();
+    if (z !== undefined) this.mainView.animate({ zoom: z - 1, duration: 250 });
+  }
+
+  resetMapView(): void {
+    this.selectedProperty = null;
+    this.renderMapFeatures();
+    this.mainView?.animate({ center: TURKIYE_MERKEZ, zoom: 6, duration: 800 });
+  }
+
+  // Katman paneli (SRS 3.2.7 REQ-6, 7, 9)
   toggleLayerPanel(): void {
     this.showLayerPanel = !this.showLayerPanel;
   }
 
   changeBaseLayer(type: 'osm' | 'google'): void {
     this.mapManager.baseLayerType = type;
-    this.mapManager.saveSettings();
-    this.applyCurrentMapSettings();
+    this.saveAndApply();
   }
 
-  changeVectorOpacity(event: any): void {
-    const val = Number(event.target.value) / 100;
-    this.mapManager.vectorOpacity = val;
-    this.mapManager.saveSettings();
-    this.applyCurrentMapSettings();
+  changeVectorOpacity(event: Event): void {
+    this.mapManager.vectorOpacity = Number((event.target as HTMLInputElement).value) / 100;
+    this.saveAndApply();
+  }
+
+  changeBaseOpacity(event: Event): void {
+    this.mapManager.baseOpacity = Number((event.target as HTMLInputElement).value) / 100;
+    this.saveAndApply();
   }
 
   toggleBaseLayerVisible(): void {
     this.mapManager.baseLayerVisible = !this.mapManager.baseLayerVisible;
-    this.mapManager.saveSettings();
-    this.applyCurrentMapSettings();
+    this.saveAndApply();
   }
 
   toggleVectorLayerVisible(): void {
     this.mapManager.vectorLayerVisible = !this.mapManager.vectorLayerVisible;
+    this.saveAndApply();
+  }
+
+  toggleIntersectionLayerVisible(): void {
+    this.mapManager.intersectionLayerVisible = !this.mapManager.intersectionLayerVisible;
+    this.saveAndApply();
+  }
+
+  private saveAndApply(): void {
     this.mapManager.saveSettings();
     this.applyCurrentMapSettings();
   }
 
   applyCurrentMapSettings(): void {
-    if (this.mainMap && this.mainBaseLayer) {
-      this.mapManager.applyMapSettings(this.mainMap, this.mainBaseLayer, this.mainVectorLayer);
-      this.updateMainMapFeatures();
+    if (this.mainMap) {
+      this.mapManager.applyMapSettings(this.mainMap, this.mainBaseLayer, this.propertyLayer);
+      this.intersectionLayer.setVisible(this.mapManager.intersectionLayerVisible && this.mapManager.vectorLayerVisible);
     }
     if (this.miniMap && this.miniBaseLayer) {
-      this.mapManager.applyMapSettings(this.miniMap, this.miniBaseLayer, this.miniVectorLayer);
+      this.mapManager.applyMapSettings(this.miniMap, this.miniBaseLayer, null);
     }
   }
 
-  // Filter properties based on search query
-  get filteredProperties(): Property[] {
-    if (!this.searchQuery.trim()) {
-      return this.properties;
-    }
-    const query = this.searchQuery.toLowerCase();
-    return this.properties.filter(p => 
-      p.isim.toLowerCase().includes(query) ||
-      p.province.toLowerCase().includes(query) ||
-      p.district.toLowerCase().includes(query) ||
-      p.neighborhood.toLowerCase().includes(query) ||
-      p.ada.includes(query) ||
-      p.parsel.includes(query) ||
-      p.nitelik.toLowerCase().includes(query) ||
-      p.address.toLowerCase().includes(query) ||
-      (p.userEmail && p.userEmail.toLowerCase().includes(query))
-    );
-  }
+  // ---------------------------------------------------------------- ekle / düzenle
 
-  // Select Pin & Focus Map
-  selectProperty(property: Property, shouldAnimate: boolean = true): void {
-    this.selectedProperty = property;
-    this.updateMainMapFeatures();
-    
-    if (shouldAnimate && this.mainView) {
-      const polygonGeom = this.createPropertyPolygon(property.lng, property.lat);
-      this.mainView.fit(polygonGeom.getExtent(), {
-        padding: [80, 80, 80, 80],
-        duration: 1000
-      });
-    }
-  }
-
-  // Map Zoom Control Tools
-  zoomIn(): void {
-    if (this.mainView) {
-      const curr = this.mainView.getZoom();
-      if (curr !== undefined) {
-        this.mainView.animate({ zoom: curr + 1, duration: 250 });
-      }
-    }
-  }
-
-  zoomOut(): void {
-    if (this.mainView) {
-      const curr = this.mainView.getZoom();
-      if (curr !== undefined) {
-        this.mainView.animate({ zoom: curr - 1, duration: 250 });
-      }
-    }
-  }
-
-  resetMapView(): void {
-    if (this.mainView) {
-      this.mainView.animate({
-        center: fromLonLat([35.2433, 38.9637]),
-        zoom: 6.2,
-        duration: 800
-      });
-    }
-  }
-
-  closeMapPopup(): void {
-    this.selectedProperty = null;
-    this.updateMainMapFeatures();
-  }
-
-  // Delete Action Trigger
-  openDeleteConfirm(property: Property): void {
-    if (this.authService.isAdmin()) {
-      this.openInfoAlert('Yetkisiz İşlem', 'Yöneticiler (Admin) taşınmaz silemez.');
+  openAddModal(): void {
+    if (this.isAdmin) {
+      this.openInfoAlert('Yetkisiz İşlem', 'Yöneticiler (Admin) taşınmaz ekleyemez.');
       return;
     }
-    this.propertyToDelete = property;
+    this.isEditMode = false;
+    this.editingId = null;
+    this.clearOptionalPhoto();
+    this.propertyForm.reset({ isim: '', ilId: null, ilceId: null, mahalleId: null, nitelik: '', ada: '', parsel: '', adres: '', koordinat: '' });
+    this.isModalOpen = true;
+    this.initMiniMap(null);
+  }
+
+  openEditModal(p: TasinmazDto): void {
+    if (this.isAdmin) {
+      this.openInfoAlert('Yetkisiz İşlem', 'Yöneticiler (Admin) taşınmaz düzenleyemez.');
+      return;
+    }
+    this.isEditMode = true;
+    this.editingId = p.id;
+    this.clearOptionalPhoto();
+
+    // Zincirleme seçimleri sırayla doldur
+    this.propertyForm.patchValue({ ilId: p.ilId });
+    this.propertyForm.patchValue({ ilceId: p.ilceId });
+    this.propertyForm.patchValue({
+      mahalleId: p.mahalleId,
+      isim: p.isim,
+      nitelik: p.nitelik,
+      ada: p.ada,
+      parsel: String(p.parsel),
+      adres: p.adres,
+      koordinat: p.koordinatBilgisi
+    });
+
+    this.isModalOpen = true;
+    this.initMiniMap(p.koordinatBilgisi);
+  }
+
+  closeModal(): void {
+    this.isModalOpen = false;
+    this.isEditMode = false;
+    this.editingId = null;
+    this.clearOptionalPhoto();
+    this.destroyMiniMap();
+  }
+
+  onSubmit(): void {
+    if (this.isAdmin) return;
+
+    if (this.propertyForm.invalid) {
+      this.propertyForm.markAllAsTouched();
+      const eksikKonum = this.propertyForm.get('koordinat')!.invalid;
+      this.openInfoAlert('Eksik Bilgi',
+        'Lütfen tüm zorunlu alanları geçerli biçimde doldurun.' +
+        (eksikKonum ? '\n• Haritada taşınmazın 4 köşesini seçmelisiniz.' : ''));
+      return;
+    }
+
+    const v = this.propertyForm.getRawValue();
+    const dto: TasinmazSaveDto = {
+      isim: v.isim.trim(),
+      parsel: Number(v.parsel),
+      nitelik: v.nitelik,
+      adres: v.adres.trim(),
+      ada: String(v.ada).trim(),
+      koordinatBilgisi: v.koordinat,
+      mahalleId: Number(v.mahalleId)
+    };
+
+    this.isSaving = true;
+    const request$ = this.isEditMode && this.editingId !== null
+      ? this.tasinmazService.update(this.editingId, dto)
+      : this.tasinmazService.add(dto);
+
+    request$.subscribe({
+      next: saved => {
+        const basari = this.isEditMode ? 'Taşınmaz başarıyla güncellendi.' : 'Taşınmaz başarıyla eklendi.';
+        const bitir = (mesaj: string) => {
+          this.isSaving = false;
+          this.closeModal();
+          this.reload(); // SRS 3.2.2 REQ-13: listeye dönüş
+          this.openInfoAlert('Başarılı', mesaj);
+        };
+
+        if (this.optionalPhotoFile) {
+          this.tasinmazService.uploadImage(saved.id, this.optionalPhotoFile).subscribe({
+            next: () => bitir(basari.replace('Taşınmaz', 'Taşınmaz ve fotoğrafı')),
+            error: err => bitir(`${basari}\nAncak fotoğraf yüklenemedi: ${getErrorMessage(err, 'bilinmeyen hata')}`)
+          });
+        } else {
+          bitir(basari);
+        }
+      },
+      error: err => {
+        this.isSaving = false;
+        this.openInfoAlert('Hata', getErrorMessage(err, 'Lütfen geçerli taşınmaz bilgileri giriniz.'));
+      }
+    });
+  }
+
+  onOptionalPhotoSelected(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    const hata = this.validateImageFile(file);
+    if (hata) {
+      this.openInfoAlert('Hata', hata);
+      input.value = '';
+      return;
+    }
+    this.optionalPhotoFile = file;
+    const reader = new FileReader();
+    reader.onload = () => (this.optionalPhotoPreview = reader.result as string);
+    reader.readAsDataURL(file);
+  }
+
+  clearOptionalPhoto(): void {
+    this.optionalPhotoFile = null;
+    this.optionalPhotoPreview = null;
+  }
+
+  private validateImageFile(file: File): string | null {
+    if (file.size > 100 * 1024 * 1024) return "Dosya boyutu 100 MB'tan büyük olamaz.";
+    const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
+    if (!['.jpg', '.jpeg', '.png'].includes(ext)) return 'Sadece .jpg, .jpeg veya .png formatında resim seçebilirsiniz.';
+    return null;
+  }
+
+  // ---------------------------------------------------------------- mini harita: 4 köşe seçimi
+
+  private initMiniMap(geoJson: string | null): void {
+    this.destroyMiniMap();
+
+    const tryInit = (retries = 0) => {
+      const el = document.getElementById('mini-map');
+      if (!el) {
+        if (retries < 20) setTimeout(() => tryInit(retries + 1), 50);
+        return;
+      }
+
+      this.miniSource = new VectorSource();
+      this.miniLayer = new VectorLayer({
+        source: this.miniSource,
+        style: new Style({
+          stroke: new Stroke({ color: '#ef4444', width: 2.5 }),
+          fill: new Fill({ color: 'rgba(239,68,68,0.18)' })
+        })
+      });
+      this.miniBaseLayer = new TileLayer({ source: this.mapManager.createBaseSource(this.mapManager.baseLayerType) });
+
+      this.miniMap = new Map({
+        target: 'mini-map',
+        layers: [this.miniBaseLayer, this.miniLayer],
+        view: new View({ center: fromLonLat([32.8541, 39.9208]), zoom: 6, maxZoom: 20 }),
+        controls: []
+      });
+      this.mapManager.applyMapSettings(this.miniMap, this.miniBaseLayer, null);
+
+      if (geoJson) {
+        const geom = GEOJSON.readGeometry(geoJson, MAP_PROJ) as Polygon;
+        this.miniSource.addFeature(new Feature({ geometry: geom }));
+        this.miniMap.getView().fit(geom.getExtent(), { padding: [40, 40, 40, 40], maxZoom: 18 });
+        this.drawnPointCount = 4;
+      } else {
+        this.startDrawing();
+      }
+    };
+
+    setTimeout(() => tryInit(), 50);
+  }
+
+  /** Haritada tam 4 nokta tıklanınca poligon otomatik kapanır */
+  startDrawing(): void {
+    if (!this.miniMap || !this.miniSource) return;
+    if (this.drawInteraction) this.miniMap.removeInteraction(this.drawInteraction);
+
+    this.miniSource.clear();
+    this.propertyForm.get('koordinat')!.setValue('');
+    this.drawnPointCount = 0;
+
+    this.drawInteraction = new Draw({ source: this.miniSource, type: 'Polygon', maxPoints: 4, minPoints: 4 });
+
+    this.drawInteraction.on('drawstart', e => {
+      const geom = e.feature.getGeometry() as Polygon;
+      geom.on('change', () => {
+        // Son koordinat imleci takip eder; kapanış noktası hariç tıklanan nokta sayısı
+        const ring = geom.getCoordinates()[0] || [];
+        this.drawnPointCount = Math.max(0, Math.min(4, ring.length - 2));
+      });
+    });
+
+    this.drawInteraction.on('drawend', e => {
+      const geom = e.feature.getGeometry() as Polygon;
+      const json = GEOJSON.writeGeometry(geom, { ...MAP_PROJ, decimals: 7 });
+      this.drawnPointCount = 4;
+      this.propertyForm.get('koordinat')!.setValue(json);
+      this.propertyForm.get('koordinat')!.markAsTouched();
+      if (this.drawInteraction) this.miniMap?.removeInteraction(this.drawInteraction);
+      this.drawInteraction = null;
+    });
+
+    this.miniMap.addInteraction(this.drawInteraction);
+  }
+
+  undoLastPoint(): void {
+    this.drawInteraction?.removeLastPoint();
+  }
+
+  private destroyMiniMap(): void {
+    if (this.miniMap) {
+      this.miniMap.setTarget(undefined);
+    }
+    this.miniMap = null;
+    this.miniSource = null;
+    this.miniLayer = null;
+    this.miniBaseLayer = null;
+    this.drawInteraction = null;
+    this.drawnPointCount = 0;
+  }
+
+  /** Seçilen mahalleye mini haritayı yaklaştırır (OSM Nominatim, yalnızca konumlama amaçlı) */
+  private focusMiniMapOnMahalle(mahalleId: number): void {
+    const mah = this.mahalleler.find(m => m.id === mahalleId);
+    const ilce = mah && this.ilceler.find(i => i.id === mah.ilceId);
+    const il = ilce && this.iller.find(i => i.id === ilce.ilId);
+    if (!mah || !ilce || !il) return;
+
+    const q = encodeURIComponent(`${mah.mahalleAdi}, ${ilce.ilceAdi}, ${il.ilAdi}, Türkiye`);
+    this.http.get<any[]>(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${q}`).subscribe({
+      next: res => {
+        if (res?.length && this.miniMap) {
+          this.miniMap.getView().animate({ center: fromLonLat([Number(res[0].lon), Number(res[0].lat)]), zoom: 16, duration: 700 });
+        }
+      },
+      error: () => { /* konumlama isteğe bağlıdır */ }
+    });
+  }
+
+  // ---------------------------------------------------------------- detay + galeri
+
+  openDetails(p: TasinmazDto): void {
+    this.detailProperty = p;
+    this.isDetailOpen = true;
+    this.loadGallery(p.id);
+  }
+
+  closeDetails(): void {
+    this.isDetailOpen = false;
+    this.detailProperty = null;
+    this.previewImage = null;
+    this.revokeGallery();
+  }
+
+  canManagePhotos(p: TasinmazDto | null): boolean {
+    return !!p && !this.isAdmin;
+  }
+
+  private loadGallery(id: number): void {
+    this.revokeGallery();
+    this.isGalleryLoading = true;
+    this.tasinmazService.getImages(id).subscribe({
+      next: images => {
+        this.gallery = images.map(i => ({ ...i }));
+        this.isGalleryLoading = false;
+        this.gallery.forEach(img => {
+          this.tasinmazService.getImageBlob(img.id).subscribe({
+            next: blob => (img.url = URL.createObjectURL(blob))
+          });
+        });
+      },
+      error: err => {
+        this.isGalleryLoading = false;
+        this.openInfoAlert('Hata', getErrorMessage(err, 'Fotoğraflar yüklenemedi.'));
+      }
+    });
+  }
+
+  private revokeGallery(): void {
+    this.gallery.forEach(g => g.url && URL.revokeObjectURL(g.url));
+    this.gallery = [];
+  }
+
+  onGalleryPhotoSelected(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || !this.detailProperty) return;
+    const hata = this.validateImageFile(file);
+    if (hata) {
+      this.openInfoAlert('Hata', hata);
+      return;
+    }
+    this.isUploadingPhoto = true;
+    const id = this.detailProperty.id;
+    this.tasinmazService.uploadImage(id, file).subscribe({
+      next: () => {
+        this.isUploadingPhoto = false;
+        this.loadGallery(id);
+        this.loadPage();
+      },
+      error: err => {
+        this.isUploadingPhoto = false;
+        this.openInfoAlert('Hata', getErrorMessage(err, 'Fotoğraf yüklenemedi.'));
+      }
+    });
+  }
+
+  deletePhoto(img: GaleriResmi): void {
+    if (!this.detailProperty) return;
+    const id = this.detailProperty.id;
+    this.tasinmazService.deleteImage(img.id).subscribe({
+      next: () => {
+        this.previewImage = null;
+        this.loadGallery(id);
+        this.loadPage();
+      },
+      error: err => this.openInfoAlert('Hata', getErrorMessage(err, 'Fotoğraf silinemedi.'))
+    });
+  }
+
+  // ---------------------------------------------------------------- silme
+
+  openDeleteConfirm(p: TasinmazDto): void {
+    if (this.isAdmin) return;
+    this.propertyToDelete = p;
     this.isDeleteConfirmOpen = true;
   }
 
@@ -780,229 +860,115 @@ export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   confirmDelete(): void {
-    if (this.authService.isAdmin()) {
-      this.closeDeleteConfirm();
-      return;
-    }
-    if (this.propertyToDelete) {
-      const id = this.propertyToDelete.id;
-      this.tasinmazService.delete(id).subscribe({
-        next: () => {
-          this.properties = this.properties.filter(p => p.id !== id);
-          if (this.selectedProperty && this.selectedProperty.id === id) {
-            this.selectedProperty = null;
-          }
-          this.updateMainMapFeatures();
-          this.openInfoAlert('Başarılı', 'Taşınmaz başarıyla silindi.');
-        },
-        error: (err) => {
-          console.error(err);
-          this.openInfoAlert('Hata', 'Silme işlemi sırasında hata oluştu.');
-        }
-      });
-    }
+    const p = this.propertyToDelete;
     this.closeDeleteConfirm();
-  }
-
-  // Add/Edit Modal Control
-  openAddModal(): void {
-    if (this.authService.isAdmin()) {
-      this.openInfoAlert('Yetkisiz İşlem', 'Yöneticiler (Admin) yeni taşınmaz ekleyemez.');
-      return;
-    }
-    this.clearOptionalPhoto();
-    this.isEditMode = false;
-    this.editingId = null;
-    
-    this.filteredIlceler = [];
-    this.filteredMahalleler = [];
-
-    this.propertyForm.reset({
-      isim: '',
-      province: '',
-      district: '',
-      neighborhood: '',
-      nitelik: 'Daire',
-      ada: '',
-      parsel: '',
-      lat: 39.9208,
-      lng: 32.8541,
-      address: ''
+    if (!p) return;
+    this.tasinmazService.delete(p.id).subscribe({
+      next: () => {
+        if (this.selectedProperty?.id === p.id) this.selectedProperty = null;
+        this.reload();
+        this.openInfoAlert('Başarılı', 'Taşınmaz başarıyla silindi.');
+      },
+      error: err => this.openInfoAlert('Hata', getErrorMessage(err, 'Silme işlemi sırasında hata oluştu.'))
     });
-
-    this.propertyForm.get('district')?.disable();
-    this.propertyForm.get('neighborhood')?.disable();
-    
-    this.isModalOpen = true;
-    this.initMiniMap(39.9208, 32.8541);
   }
 
-  openEditModal(property: Property): void {
-    if (this.authService.isAdmin()) {
-      this.openInfoAlert('Yetkisiz İşlem', 'Yöneticiler (Admin) taşınmaz düzenleyemez.');
-      return;
-    }
-    this.isEditMode = true;
-    this.editingId = property.id;
-    
-    // First, populate the filtered dropdown lists
-    const il = this.illerList.find(i => i.ilAdi.toLowerCase() === property.province.toLowerCase());
-    if (il) {
-      this.filteredIlceler = this.ilcelerList.filter(i => i.ilId === il.id);
-      const ilce = this.ilcelerList.find(i => i.ilId === il.id && i.ilceAdi.toLowerCase() === property.district.toLowerCase());
-      if (ilce) {
-        this.filteredMahalleler = this.mahallelerList.filter(m => m.ilceId === ilce.id);
-      }
-    }
-    
-    // Enable controls so they can show the values
-    this.propertyForm.get('district')?.enable();
-    this.propertyForm.get('neighborhood')?.enable();
+  togglePropertySelection(id: number, event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.selectedPropertyIds = checked
+      ? [...new Set([...this.selectedPropertyIds, id])]
+      : this.selectedPropertyIds.filter(x => x !== id);
+  }
 
-    this.propertyForm.setValue({
-      isim: property.isim,
-      province: property.province,
-      district: property.district,
-      neighborhood: property.neighborhood,
-      nitelik: property.nitelik,
-      ada: property.ada,
-      parsel: property.parsel,
-      lat: property.lat,
-      lng: property.lng,
-      address: property.address || ''
+  isPropertySelected(id: number): boolean {
+    return this.selectedPropertyIds.includes(id);
+  }
+
+  toggleAllProperties(event: Event): void {
+    this.selectedPropertyIds = (event.target as HTMLInputElement).checked ? this.properties.map(p => p.id) : [];
+  }
+
+  isAllPropertiesSelected(): boolean {
+    return this.properties.length > 0 && this.properties.every(p => this.selectedPropertyIds.includes(p.id));
+  }
+
+  openBulkDeleteConfirm(): void {
+    if (!this.isAdmin && this.selectedPropertyIds.length > 0) this.isBulkDeleteConfirmOpen = true;
+  }
+
+  closeBulkDeleteConfirm(): void {
+    this.isBulkDeleteConfirmOpen = false;
+  }
+
+  confirmBulkDelete(): void {
+    const ids = [...this.selectedPropertyIds];
+    this.closeBulkDeleteConfirm();
+    this.tasinmazService.bulkDelete(ids).subscribe({
+      next: () => {
+        this.selectedPropertyIds = [];
+        this.reload();
+        this.openInfoAlert('Başarılı', `${ids.length} taşınmaz başarıyla silindi.`);
+      },
+      error: err => this.openInfoAlert('Hata', getErrorMessage(err, 'Toplu silme işlemi gerçekleştirilemedi.'))
     });
-    
-    this.isModalOpen = true;
-    this.initMiniMap(property.lat, property.lng);
   }
 
-  closeModal(): void {
-    this.clearOptionalPhoto();
-    this.isModalOpen = false;
-    this.isEditMode = false;
-    this.editingId = null;
-    this.filteredIlceler = [];
-    this.filteredMahalleler = [];
-    if (this.miniMap) {
-      this.miniMap.setTarget(undefined);
-      this.miniMap = null;
-    }
-  }
+  // ---------------------------------------------------------------- içe / dışa aktarma
 
-  // Form submit (Add or Update)
-  async onSubmit(): Promise<void> {
-    if (this.authService.isAdmin()) {
-      this.openInfoAlert('Yetkisiz İşlem', 'Yöneticiler (Admin) taşınmaz ekleyemez veya güncelleyemez.');
+  export(format: 'excel' | 'pdf'): void {
+    if (this.totalCount === 0) {
+      this.openInfoAlert('Bilgi', 'Dışa aktarılacak taşınmaz kaydı bulunamadı.');
       return;
     }
-    if (this.propertyForm.invalid) {
-      this.propertyForm.markAllAsTouched();
-      
-      // Hatalı/boş alanı belirle ve oraya pürüzsüz kaydır (Kullanıcı arayüzünde gizlenmiş üst alanları görünür kılmak için)
-      const firstInvalidControl = document.querySelector('.modal-form-body .form-group .error-msg, .modal-form-body .error-msg');
-      if (firstInvalidControl) {
-        firstInvalidControl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      } else {
-        const bodyEl = document.querySelector('.modal-form-body');
-        if (bodyEl) {
-          bodyEl.scrollTo({ top: 0, behavior: 'smooth' });
-        }
+    const flag = format === 'excel' ? 'isExportingExcel' : 'isExportingPdf';
+    this[flag] = true;
+    this.tasinmazService.export(format, this.appliedFilter).subscribe({
+      next: blob => {
+        this[flag] = false;
+        downloadBlob(blob, `Tasinmazlar_${new Date().toISOString().slice(0, 10)}.${format === 'excel' ? 'xlsx' : 'pdf'}`);
+      },
+      error: () => {
+        this[flag] = false;
+        this.openInfoAlert('Hata', 'Dışa aktarma başarısız oldu. (Failed to export.)');
       }
+    });
+  }
 
-      this.openInfoAlert(
-        'Eksik Bilgi', 
-        'Lütfen formdaki tüm zorunlu alanları eksiksiz doldurun (Taşınmaz Adı en az 3 karakter olmalıdır, İl/İlçe/Mahalle seçilmelidir, Ada/Parsel sayı olmalıdır vb.).'
-      );
+  downloadImportTemplate(): void {
+    this.tasinmazService.getImportTemplate().subscribe({
+      next: blob => downloadBlob(blob, 'Tasinmaz_Ice_Aktarma_Sablonu.xlsx'),
+      error: err => this.openInfoAlert('Hata', getErrorMessage(err, 'Şablon indirilemedi.'))
+    });
+  }
+
+  onExcelFileSelected(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || this.isAdmin) return;
+
+    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+      this.openInfoAlert('Hata', 'Yalnızca .xlsx formatındaki Excel dosyaları içe aktarılabilir.');
       return;
     }
 
-    const formVal = this.propertyForm.value;
-
-    try {
-      // 1. CBS ilişkili MahalleId bilgisini akıllı metottan çek / oluştur
-      const mahalleId = await this.getOrCreateMahalleId(
-        formVal.province,
-        formVal.district,
-        formVal.neighborhood
-      );
-
-      // 2. DTO yapısına dönüştür
-      const dto: TasinmazDto = {
-        isim: formVal.isim,
-        ada: formVal.ada,
-        parsel: Number(formVal.parsel),
-        nitelik: formVal.nitelik,
-        adres: formVal.address,
-        koordinatBilgisi: `${Number(formVal.lat)}, ${Number(formVal.lng)}`,
-        mahalleId: mahalleId
-      };
-
-      if (this.isEditMode && this.editingId !== null) {
-        dto.id = this.editingId;
-        const targetId = this.editingId;
-        this.tasinmazService.update(targetId, dto).subscribe({
-          next: () => {
-            if (this.optionalPhotoFile) {
-              this.tasinmazService.uploadImage(targetId, this.optionalPhotoFile).subscribe({
-                next: () => {
-                  this.loadProperties();
-                  this.openInfoAlert('Başarılı', 'Taşınmaz ve fotoğrafı başarıyla güncellendi.');
-                  this.closeModal();
-                },
-                error: (err) => {
-                  console.error(err);
-                  this.loadProperties();
-                  this.openInfoAlert('Bilgi', 'Taşınmaz güncellendi ancak fotoğrafı yüklenirken bir hata oluştu.');
-                  this.closeModal();
-                }
-              });
-            } else {
-              this.loadProperties();
-              this.openInfoAlert('Başarılı', 'Taşınmaz başarıyla güncellendi.');
-              this.closeModal();
-            }
-          },
-          error: (err) => {
-            console.error(err);
-            this.openInfoAlert('Hata', 'Güncelleme sırasında bir hata oluştu.');
-          }
-        });
-      } else {
-        this.tasinmazService.add(dto).subscribe({
-          next: (res) => {
-            if (this.optionalPhotoFile) {
-              this.tasinmazService.uploadImage(res.id!, this.optionalPhotoFile).subscribe({
-                next: () => {
-                  this.loadProperties();
-                  this.openInfoAlert('Başarılı', 'Taşınmaz ve fotoğrafı başarıyla eklendi.');
-                  this.closeModal();
-                },
-                error: (err) => {
-                  console.error(err);
-                  this.loadProperties();
-                  this.openInfoAlert('Bilgi', 'Taşınmaz eklendi ancak fotoğrafı yüklenirken bir hata oluştu.');
-                  this.closeModal();
-                }
-              });
-            } else {
-              this.loadProperties();
-              this.openInfoAlert('Başarılı', 'Taşınmaz başarıyla eklendi.');
-              this.closeModal();
-            }
-          },
-          error: (err) => {
-            console.error(err);
-            this.openInfoAlert('Hata', 'Ekleme sırasında bir hata oluştu.');
-          }
-        });
+    this.isImportingExcel = true;
+    this.tasinmazService.importExcel(file).subscribe({
+      next: res => {
+        this.isImportingExcel = false;
+        this.page = 1;
+        this.reload(); // SRS 3.2.8 REQ-7
+        this.openInfoAlert('İçe Aktarma Başarılı', res.message);
+      },
+      error: err => {
+        this.isImportingExcel = false;
+        this.openInfoAlert('İçe Aktarma Başarısız', getErrorMessage(err, 'İçe aktarma başarısız. Lütfen dosya biçimini ve verileri kontrol edin.'));
       }
-    } catch (err) {
-      console.error('İşlem başarısız:', err);
-      this.openInfoAlert('Hata', 'İl, ilçe veya mahalle kaydı oluşturulurken hata oluştu.');
-    }
+    });
   }
 
-  // Info Alert popup
+  // ---------------------------------------------------------------- bilgi penceresi
+
   openInfoAlert(title: string, message: string): void {
     this.infoAlertTitle = title;
     this.infoAlertMessage = message;
@@ -1013,265 +979,7 @@ export class DashboardComponent implements OnInit, AfterViewInit, OnDestroy {
     this.isInfoAlertOpen = false;
   }
 
-  // View Details Action
-  viewDetails(property: Property): void {
-    this.openInfoAlert(
-      'Taşınmaz Detayları',
-      `Taşınmaz Adı: ${property.isim}\nİl/İlçe: ${property.province} / ${property.district}\nMahalle: ${property.neighborhood}\nAda/Parsel: ${property.ada} / ${property.parsel}\nNitelik: ${property.nitelik}\nEnlem (Lat): ${property.lat}\nBoylam (Long): ${property.lng}\nAçık Adres: ${property.address}`
-    );
-  }
-
-  // Otomatik Konum Bulma (Geocoding - OSM Nominatim)
-  triggerAutoGeocoding(prov: string, dist: string, neigh: string): void {
-    const addressQuery = `${neigh}, ${dist}, ${prov}, Türkiye`;
-    if (addressQuery === this.lastGeocodedAddress) {
-      return;
-    }
-    this.lastGeocodedAddress = addressQuery;
-
-    const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(addressQuery)}`;
-
-    this.http.get<any[]>(url).subscribe({
-      next: (results) => {
-        if (results && results.length > 0) {
-          const firstResult = results[0];
-          const lat = Number(firstResult.lat);
-          const lon = Number(firstResult.lon);
-
-          // Form alanlarını güncelle (emitEvent: false ile sonsuz döngü engellenir)
-          this.propertyForm.patchValue({
-            lat: lat,
-            lng: lon
-          }, { emitEvent: false });
-
-          // Mini haritadaki pini ve odaklanmayı güncelle
-          this.updateMiniMapMarker(lat, lon);
-          if (this.miniView) {
-            this.miniView.animate({
-              center: fromLonLat([lon, lat]),
-              zoom: 15,
-              duration: 800
-            });
-          }
-        }
-      },
-      error: (err) => {
-        console.error('Coğrafi konum bulunamadı:', err);
-      }
-    });
-  }
-
-  // Türkçe karakter dönüştürücü (standart PDF fontları Türkçe karakter desteklemediği için)
-  replaceTurkishChars(str: string): string {
-    if (!str) return '';
-    return str
-      .replace(/ı/g, 'i')
-      .replace(/ş/g, 's')
-      .replace(/ğ/g, 'g')
-      .replace(/ü/g, 'u')
-      .replace(/ö/g, 'o')
-      .replace(/ç/g, 'c')
-      .replace(/İ/g, 'I')
-      .replace(/Ş/g, 'S')
-      .replace(/Ğ/g, 'G')
-      .replace(/Ü/g, 'U')
-      .replace(/Ö/g, 'O')
-      .replace(/Ç/g, 'C');
-  }
-
-  // Checkbox selection methods
-  togglePropertySelection(id: number, event: any): void {
-    if (event.target.checked) {
-      if (!this.selectedPropertyIds.includes(id)) {
-        this.selectedPropertyIds.push(id);
-      }
-    } else {
-      this.selectedPropertyIds = this.selectedPropertyIds.filter(item => item !== id);
-    }
-  }
-
-  isPropertySelected(id: number): boolean {
-    return this.selectedPropertyIds.includes(id);
-  }
-
-  toggleAllProperties(event: any): void {
-    if (event.target.checked) {
-      this.selectedPropertyIds = this.filteredProperties.map(p => p.id);
-    } else {
-      this.selectedPropertyIds = [];
-    }
-  }
-
-  isAllPropertiesSelected(): boolean {
-    if (this.filteredProperties.length === 0) return false;
-    return this.filteredProperties.every(p => this.selectedPropertyIds.includes(p.id));
-  }
-
-  // Excel Dışa Aktar (Backend-Side)
-  exportToExcel(): void {
-    const ids = this.selectedPropertyIds.length > 0 
-      ? this.selectedPropertyIds 
-      : this.filteredProperties.map(p => p.id);
-
-    if (ids.length === 0) {
-      this.openInfoAlert('Bilgi', 'Dışa aktarılacak taşınmaz kaydı bulunamadı.');
-      return;
-    }
-
-    this.isExportingExcel = true;
-    this.tasinmazService.exportExcel(ids).subscribe({
-      next: (blob) => {
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `Tasinmazlar_${new Date().getTime()}.xlsx`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-        this.openInfoAlert('Başarılı', 'Excel dosyası başarıyla indirildi.');
-        this.isExportingExcel = false;
-      },
-      error: (err) => {
-        console.error(err);
-        this.openInfoAlert('Hata', 'Excel dosyası indirilirken bir hata oluştu.');
-        this.isExportingExcel = false;
-      }
-    });
-  }
-
-  // PDF Dışa Aktar (Backend-Side)
-  exportToPdf(): void {
-    const ids = this.selectedPropertyIds.length > 0 
-      ? this.selectedPropertyIds 
-      : this.filteredProperties.map(p => p.id);
-
-    if (ids.length === 0) {
-      this.openInfoAlert('Bilgi', 'Dışa aktarılacak taşınmaz kaydı bulunamadı.');
-      return;
-    }
-
-    this.isExportingPdf = true;
-    this.tasinmazService.exportPdf(ids).subscribe({
-      next: (blob) => {
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `Tasinmazlar_${new Date().getTime()}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-        this.openInfoAlert('Başarılı', 'PDF dosyası başarıyla indirildi.');
-        this.isExportingPdf = false;
-      },
-      error: (err) => {
-        console.error(err);
-        this.openInfoAlert('Hata', 'PDF dosyası indirilirken bir hata oluştu.');
-        this.isExportingPdf = false;
-      }
-    });
-  }
-
-  // Excel İçe Aktar (Import)
-  onExcelFileSelected(event: any): void {
-    if (this.authService.isAdmin()) {
-      this.openInfoAlert('Yetkisiz İşlem', 'Yöneticiler (Admin) taşınmaz içe aktaramaz.');
-      event.target.value = '';
-      return;
-    }
-    const file: File = event.target.files?.[0];
-    if (!file) return;
-
-    const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
-    if (ext !== '.xlsx' && ext !== '.xls') {
-      this.openInfoAlert('Hata', 'Sadece .xlsx ve .xls formatındaki Excel dosyalarını içe aktarabilirsiniz.');
-      event.target.value = '';
-      return;
-    }
-
-    this.isImportingExcel = true;
-    this.tasinmazService.importExcel(file).subscribe({
-      next: (res) => {
-        this.isImportingExcel = false;
-        event.target.value = '';
-        const msg = res.message || `${res.successCount || 0} adet taşınmaz başarıyla içe aktarıldı.`;
-        this.openInfoAlert('İçe Aktarma Başarılı', msg);
-        // Listeyi ve haritayı yeniden yükle
-        this.loadProperties();
-      },
-      error: (err) => {
-        this.isImportingExcel = false;
-        event.target.value = '';
-        console.error('Excel içe aktarma hatası:', err);
-        const errMsg = err.error?.message || err.error?.Message || 'Excel dosyası içe aktarılırken bir hata oluştu.';
-        this.openInfoAlert('Hata', errMsg);
-      }
-    });
-  }
-
-  // Optional Photo Upload Methods
-  onOptionalPhotoSelected(event: any): void {
-    const file = event.target.files[0];
-    if (!file) return;
-
-    if (file.size > 100 * 1024 * 1024) {
-      this.openInfoAlert('Hata', 'Dosya boyutu 100 MB\'tan büyük olamaz.');
-      return;
-    }
-
-    const ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
-    if (ext !== '.jpg' && ext !== '.jpeg' && ext !== '.png') {
-      this.openInfoAlert('Hata', 'Sadece .jpg, .jpeg veya .png formatında resim seçebilirsiniz.');
-      return;
-    }
-
-    this.optionalPhotoFile = file;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      this.optionalPhotoPreview = reader.result as string;
-    };
-    reader.readAsDataURL(file);
-  }
-
-  clearOptionalPhoto(): void {
-    this.optionalPhotoFile = null;
-    this.optionalPhotoPreview = null;
-  }
-
-  // Bulk Delete Confirmation Modals
-  openBulkDeleteConfirm(): void {
-    if (this.authService.isAdmin()) {
-      this.openInfoAlert('Yetkisiz İşlem', 'Yöneticiler (Admin) taşınmaz silemez.');
-      return;
-    }
-    this.isBulkDeleteConfirmOpen = true;
-  }
-
-  closeBulkDeleteConfirm(): void {
-    this.isBulkDeleteConfirmOpen = false;
-  }
-
-  confirmBulkDelete(): void {
-    if (this.authService.isAdmin()) {
-      this.closeBulkDeleteConfirm();
-      return;
-    }
-    if (this.selectedPropertyIds.length === 0) return;
-
-    this.tasinmazService.bulkDelete(this.selectedPropertyIds).subscribe({
-      next: () => {
-        this.openInfoAlert('Başarılı', 'Seçilen tüm taşınmazlar başarıyla silindi.');
-        this.selectedPropertyIds = [];
-        this.loadProperties();
-        this.closeBulkDeleteConfirm();
-      },
-      error: (err) => {
-        console.error(err);
-        this.openInfoAlert('Hata', 'Toplu silme işlemi gerçekleştirilemedi.');
-        this.closeBulkDeleteConfirm();
-      }
-    });
+  formatArea(m2: number): string {
+    return m2.toLocaleString('tr-TR', { maximumFractionDigits: 2 }) + ' m²';
   }
 }

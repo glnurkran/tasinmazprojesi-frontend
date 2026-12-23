@@ -1,6 +1,6 @@
 export interface TasinmazResim {
   id: number;
   tasinmazId: number;
-  fileUrl: string;
+  dosyaAdi: string;
   kayitTarihi: string;
 }
